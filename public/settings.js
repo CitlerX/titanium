@@ -7,7 +7,7 @@ const icon = (name) => el('span', { className: 'glyph', innerHTML: `<svg><use hr
 export const thinkingOptions = () => Object.entries(THINKING).map(([value, label]) => new Option(label, value));
 
 // Builds the system prompt and number fields for `values` and calls `save` after each valid change.
-export function paramFields(values, save) {
+export function paramFields(values, save, prompt = true) {
   const system = el('textarea', { rows: 3, maxLength: SYSTEM_LIMIT, value: values.system ?? '', placeholder: 'For example: Answer briefly and in Danish.' });
   system.onchange = () => { values.system = system.value; save(); };
   const numbers = Object.entries(NUMBERS).map(([name, { label, hint, ...range }]) => {
@@ -21,7 +21,7 @@ export function paramFields(values, save) {
     return field(label, hint, input);
   });
   return [
-    el('label', { className: 'prompt-field' }, el('span', {}, 'System prompt', el('small', {}, 'Instructions the model follows in the whole chat.')), system),
+    ...(prompt ? [el('label', { className: 'prompt-field' }, el('span', {}, 'System prompt', el('small', {}, 'Instructions the model follows in the whole chat.')), system)] : [note('Set the system prompt for new chats on the computer itself.')]),
     el('details', { open: Object.keys(NUMBERS).some((n) => values[n] !== undefined) }, el('summary', {}, 'Advanced'), ...numbers),
   ];
 }
@@ -216,7 +216,7 @@ const PAGES = {
   )],
 
   keyboard: () => [card(...[
-    ['New chat', 'Ctrl + Shift + O'], ['Go to the message field', 'Shift + Esc'], ['Open settings', 'Ctrl + .'],
+    ['New chat', 'Ctrl + Shift + O'], ['Go to the message field', 'Shift + Esc'], ['Load the chosen model before you write', '/preload'], ['Open settings', 'Ctrl + .'],
     ['Send the message', 'Enter'], ['New line in the message', 'Shift + Enter'], ['Stop the answer', 'Esc'],
   ].map(([what, keys]) => el('div', { className: 'field' }, el('span', {}, what), el('kbd', {}, keys))))],
 
@@ -242,12 +242,13 @@ const PAGES = {
       el('input', { name: 'username', autocomplete: 'username', value: user.email, hidden: true }),
       textField('Current password', { name: 'current', type: 'password', autocomplete: 'current-password', required: true }),
       textField('New password', { name: 'password', type: 'password', autocomplete: 'new-password', minLength: 8, maxLength: 1000, required: true }),
+      el('label', { className: 'check' }, el('input', { type: 'checkbox', onchange: (e) => { for (const n of ['current', 'password']) password.elements[n].type = e.target.checked ? 'text' : 'password'; } }), ' Show passwords'),
       el('button', {}, 'Change password'));
     password.onsubmit = t.attempt(async () => {
       const { current, password: next } = password.elements;
       await t.api('POST /api/password', { current: current.value, password: next.value });
       current.value = next.value = '';
-      t.toast('Password changed. Other browsers are signed out.');
+      t.toast('Password changed. Other browsers are signed out, and an API key must be made again.');
     });
     return [card(note(user.email), name, password, el('div', { className: 'actions' }, t.button('Sign out', t.signOut)))];
   },
@@ -273,7 +274,7 @@ const PAGES = {
       note('Every new chat starts with these. You can change them for one chat with the controls button beside the message field.'),
       field('Thinking', 'More thinking gives better answers to hard questions, but takes longer. Only affects models that can think.',
         pick(Object.entries(THINKING), values.thinking ?? 'auto', (v) => { values.thinking = v; save(); })),
-      ...paramFields(values, save),
+      ...paramFields(values, save, t.here()),
     ), ...(known.length ? [el('h2', {}, 'What models remember about you'), el('ul', { className: 'panel rows' }, ...known.map((m) => {
       const remove = t.button('Forget', async () => { await t.api(`DELETE /api/memories?id=${m.id}`); t.reopen('personalization'); });
       remove.setAttribute('aria-label', `Forget: ${m.text}`);
@@ -301,6 +302,7 @@ const PAGES = {
       t.button('Delete', async () => {
         if (!confirm(`Delete the chat “${c.title}”? This cannot be undone.`)) return;
         await t.api(`DELETE /api/chat?id=${c.id}`);
+        t.chatDeleted(c.id);
         await t.reopen('archived');
       })))))];
   },
@@ -347,7 +349,11 @@ const PAGES = {
         may.disabled = u.role === 'admin'; // admins always may
         may.setAttribute('aria-label', `May use this computer: ${u.name}`);
         row.append(el('div', { className: 'actions' },
-          t.button(u.role === 'admin' ? 'Make member' : 'Make admin', async () => { await t.api('POST /api/users/role', { id: u.id, admin: u.role !== 'admin' }); await again(); }),
+          t.button(u.role === 'admin' ? 'Make member' : 'Make admin', async () => {
+            if (u.role !== 'admin' && !confirm(`Make ${u.name} an admin? Admins can change everything here, and remove other admins, you too.`)) return;
+            await t.api('POST /api/users/role', { id: u.id, admin: u.role !== 'admin' });
+            await again();
+          }),
           t.button('New password', () => { reset.hidden = !reset.hidden; }),
           t.button('Delete', async () => {
             if (!confirm(`Delete the account of ${u.name} and all their chats? This cannot be undone.`)) return;

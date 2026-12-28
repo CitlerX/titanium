@@ -7,7 +7,8 @@ export async function* lines(body) {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      const parts = (rest + value).split('\n');
+      const parts = value.split('\n');
+      parts[0] = rest + parts[0]; // only the new part is searched: a video is one very long line
       rest = parts.pop();
       yield* parts;
     }

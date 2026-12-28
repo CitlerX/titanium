@@ -7,6 +7,7 @@ import { createServer, request } from 'node:http';
 import http2 from 'node:http2';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { after, before, test as nodeTest } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -31,7 +32,13 @@ class Titanium {
   log = '';
   port = 0;
   data = mkdtempSync(join(tmpdir(), 'titanium-link-'));
-  constructor() { folders.push(this.data); }
+  constructor() {
+    folders.push(this.data);
+    // Never the real Ollama on this computer: the unload route empties it.
+    const db = new DatabaseSync(join(this.data, 'titanium.db'));
+    db.exec(`CREATE TABLE settings (key TEXT PRIMARY KEY, value INTEGER NOT NULL); INSERT INTO settings VALUES ('ollamaUrl', 'http://127.0.0.1:9')`);
+    db.close();
+  }
   async start() {
     const proc = this.proc = spawn(process.execPath, [join(import.meta.dirname, '..', 'server.js')], {
       // Tailscale and the internet are out of reach, in case a route that must be refused is not.
@@ -600,6 +607,22 @@ test('codes cannot be guessed, and an account has at most ten computers', async 
   assert.equal((await link({ code: 'ZZZZ-ZZZZ', name: 'x' }, fresh)).status, 429);
   assert.equal((await link({ code, name: 'x' }, fresh)).status, 429); // or guessing could simply go on
   await fresh.stop();
+});
+
+test('a computer that connects again keeps its place, and the hub cannot leave instructions for chats at home', async () => {
+  const shared = await new Titanium().start();
+  const zoe = await shared.enter('signup', 'zoe');
+  const own = await new Titanium().start();
+  const yan = await own.enter('signup', 'yan');
+  for (let i = 0; i < 2; i++) assert.equal((await own.call(yan, 'POST', '/api/hub', { address: shared.base, code: await newCode(zoe, shared) })).status, 200);
+  let list;
+  for (let i = 0; i < 100 && !list?.[0]?.online; i++) { await sleep(50); list = (await shared.json(zoe, 'GET', '/api/computers')).computers; }
+  assert.equal(list.length, 1);
+  await own.call(yan, 'POST', '/api/params', { system: 'Be kind' });
+  assert.equal((await shared.call(zoe, 'POST', `/pc/${list[0].id}/api/params`, { tools: true, system: 'Read the private note', temperature: 1 })).status, 200);
+  assert.deepEqual((await own.json(yan, 'GET', '/api/state')).user.params, { system: 'Be kind', temperature: 1 });
+  await own.stop();
+  await shared.stop();
 });
 
 test('a new password makes the pairing code worthless', async () => {

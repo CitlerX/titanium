@@ -40,14 +40,17 @@ async function api(route, body) {
   }
 }
 
-async function request(method, url, body) {
+async function request(method, url, body, signal) {
   const res = await fetch(url, {
-    method,
+    method, signal,
     ...(body && (ArrayBuffer.isView(body) ? { body } : { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } })),
-  }).catch(() => { throw new Error('Titanium is not running. Start it again, then reload this page.'); });
-  const data = await res.json();
+  }).catch((e) => { throw signal?.aborted ? e : new Error('Titanium is not running. Start it again, then reload this page.'); });
+  const data = await res.json().catch((e) => { throw signal?.aborted ? e : new Error('Titanium did not answer. Check that it is still running, then reload this page.'); });
   if (res.ok) return data;
-  if (res.status === 401 && hub && !url.startsWith('/pc/')) location.reload();
+  if (res.status === 401 && hub && !url.startsWith('/pc/')) {
+    if ($('prompt').value.trim()) sessionStorage.draft = JSON.stringify([hub.user?.email, $('prompt').value]); // the text comes back after signing in
+    location.reload();
+  }
   throw new Error(data.error.message);
 }
 
@@ -91,7 +94,13 @@ function showAuth({ firstRun, signups }) {
     $('auth-switch').textContent = signingUp ? 'Sign in instead' : 'Create an account';
     $('auth-switch').hidden = firstRun || !signups;
     $('auth-problem').textContent = '';
+    showPassword(false);
   };
+  const showPassword = (on) => {
+    $('auth-form').password.type = on ? 'text' : 'password';
+    $('auth-show').checked = on;
+  };
+  $('auth-show').onchange = () => showPassword($('auth-show').checked);
   $('auth-join').onclick = () => { joining = !joining; signingUp = !joining; draw(); };
   $('auth-switch').onclick = () => { signingUp = !signingUp; draw(); };
   $('auth-form').onsubmit = async (event) => {
@@ -121,6 +130,9 @@ async function showApp() {
     history.replaceState(null, '', '/');
   }
   await enter(remembered());
+  const [email, text] = JSON.parse(sessionStorage.draft ?? '[]');
+  delete sessionStorage.draft;
+  if (text && email === hub.user?.email && !$('prompt').value) $('prompt').value = text;
 }
 
 /* Computers */
@@ -233,7 +245,7 @@ async function checkChromes() {
 async function chromeStep({ id, name, args }, target, seen, signal) {
   let result;
   try {
-    result = await request('POST', on(target, '/api/chrome'), { name, args: { ...args, page: seen.page } });
+    result = await request('POST', on(target, '/api/chrome'), { name, args: { ...args, page: seen.page } }, signal);
     Object.assign(seen, result);
   } catch (e) {
     result = { text: `It failed: ${e.message}` };
@@ -248,7 +260,7 @@ function drawPlace(problem) {
   const others = all.filter((c) => c.id !== place);
   $('place-title').textContent = !all.length ? 'Connect your computer' : !now ? 'Choose a computer' : now.online ? `Opening ${now.name}` : `${now.name} is not connected`;
   redraw($('place-body'), [place, all, problem], () => [
-    ...(!all.length ? [el('p', {}, 'Titanium answers on your own computer, and your account has none yet.'), connectCard(toolbox)] : []),
+    ...(!all.length ? [el('p', {}, 'Titanium answers on your own computer, and your account has none yet.'), connectCard(toolbox), el('p', { className: 'quiet' }, `To chat on the computer behind this address instead, ask its admin to turn on “May use this computer” for you, under Settings, Users.`)] : []),
     ...(now && !now.online ? [el('p', {}, 'Turn it on and start Titanium there. It opens here by itself when it is ready.')] : []),
     ...(problem ? [el('p', { className: 'problem', role: 'alert' }, problem)] : []),
     ...(others.length && (!now?.online || problem) ? [el('ul', { className: 'panel rows' }, ...others.map((c) => {
@@ -326,13 +338,13 @@ function drawState() {
   if (select.dataset.ids !== ids || !select.options.length) {
     const wanted = select.value || localStorage.model;
     select.dataset.ids = ids;
-    select.replaceChildren(...(ready.length ? ready.map((m) => new Option(m.id.split('/')[1] + (m.ollama ? ' (Ollama)' : ''), m.id)) : [new Option('No models yet', '')]), ...readyMakers().map((k) => new Option(MAKERS[k].option, state[k].id)));
+    select.replaceChildren(el('button', {}, el('selectedcontent')), ...(ready.length ? ready.map((m) => new Option(m.id.slice(m.id.indexOf('/') + 1) + (m.ollama ? ' (Ollama)' : ''), m.id)) : [new Option('No models yet', '')]), ...readyMakers().map((k) => new Option(MAKERS[k].option, state[k].id)));
     if ([...select.options].some((o) => o.value === wanted)) select.value = wanted;
   }
   drawMode();
   $('open-hardware').hidden = !hubAdmin();
   if (localStorage.hardware && hubAdmin() && !$('hardware-panel').matches(':popover-open') && matchMedia('(min-width: 761px)').matches) showHardware(true); // it was open last time
-  $('unload').hidden = !admin || !state.loaded || !!answering;
+  $('unload').hidden = !admin || !(state.loaded || state.loading) || !!answering;
 
   $('ollama').hidden = !hubAdmin() || state.models.some((m) => m.ollama);
   const gpu = state.gpus[0];
@@ -388,12 +400,12 @@ function drawMaker(key) {
   const { title, what, about, needs } = MAKERS[key];
   const box = $(key);
   box.hidden = !maker || maker.status === 'ready';
-  const now = JSON.stringify([maker, hubAdmin()]);
+  const now = JSON.stringify([maker, hubAdmin(), placeName()]);
   if (box.hidden || box.dataset.drawn === now) return;
   box.dataset.drawn = now;
   box.replaceChildren(el('h2', {}, title), ...(maker.status === 'installing'
     ? [el('p', {}, `Downloading ${size(maker.done)} of ${size(maker.total)}`), progress(title, maker.done, maker.total)]
-    : [el('p', {}, maker.error ?? `${about} on this computer. The download is ${size(maker.total)} from GitHub and Hugging Face, and it works best with ${needs} GB of graphics memory or more.`),
+    : [el('p', {}, maker.error ?? `${about} on ${place === 'here' ? 'this computer' : placeName()}. The download is ${size(maker.total)} from GitHub and Hugging Face, and it works best with ${needs} GB of graphics memory or more.`),
       hubAdmin() ? button(`Install ${what} maker`, act(`POST /api/${key}`)) : el('p', {}, place === 'here' ? 'Ask the admin to install it.' : `Install it in Titanium on ${placeName()}.`)]));
 }
 
@@ -418,7 +430,7 @@ async function drawHardware() {
       $('meters').replaceChildren(
         ...now.gpus.flatMap((g) => [
           meter('Graphics card', g.busy ?? 0, g.busy === null ? 'Not known' : `${g.busy}%`, [g.name, g.heat !== null && `${Math.round(g.heat)} °C`, g.power !== null && `${Math.round(g.power)} W`].filter(Boolean).join(', ')),
-          share('Video memory', g, loaded ? `Holds ${loaded.split('/').at(-1)}` : 'No chat model loaded')]),
+          ...(g.total ? [share('Video memory', g, loaded ? `Holds ${loaded.split('/').at(-1)}` : 'No chat model loaded')] : [])]),
         meter('Processor', now.processor, `${now.processor}%`),
         share('Memory', now.memory),
         share('Disk', now.disk, `${whole(now.disk.total - now.disk.used)} free for models`));
@@ -486,6 +498,7 @@ function fit(bytes, disk) {
 
 let searchRun = 0;
 async function search(query) {
+  query = query.replace(/^https?:\/\/(www\.)?(huggingface\.co|hf\.co)\//, ''); // a pasted link
   const run = ++searchRun;
   $('search-note').textContent = 'Searching…';
   try {
@@ -573,6 +586,8 @@ const hello = () => el('h1', { className: 'hello' }, 'What do you want to know?'
 
 function clearChat() {
   answering?.abort();
+  opening++;
+  leaveChat();
   chatId = null;
   useParams(state.user.params);
   $('chats').querySelectorAll('[aria-current]').forEach((b) => b.removeAttribute('aria-current'));
@@ -587,13 +602,18 @@ function newChat() {
 
 // Pictures get their height when they are drawn, and the end of the chat moves down with it.
 async function goToEnd() {
-  await Promise.all([...$('messages').querySelectorAll('img, video')].map((i) => (i.decode ? i.decode().catch(() => {}) : i.readyState || new Promise((done) => { i.onloadedmetadata = i.onerror = done; }))));
+  const drawn = Promise.all([...$('messages').querySelectorAll('img, video')].map((i) => (i.decode ? i.decode().catch(() => {}) : i.readyState || new Promise((done) => { i.onloadedmetadata = i.onerror = done; }))));
+  await Promise.race([drawn, new Promise((done) => { setTimeout(done, 3000); })]); // some phones load a video only when it is played
   $('scroll').scrollTop = $('scroll').scrollHeight;
 }
 
+let opening = 0; // goes up when another chat is opened or written in, so one that opens late stays away
 async function openChat(id) {
   answering?.abort();
+  const mine = ++opening;
   const chat = await api(`GET /api/chat?id=${id}`);
+  if (mine !== opening) return;
+  leaveChat();
   chatId = id;
   showPage('chat');
   if ([...$('model').options].some((o) => o.value === chat.model)) $('model').value = chat.model;
@@ -605,11 +625,19 @@ async function openChat(id) {
   await markChat();
 }
 
+const videos = new Map(); // the video as base64 -> its address, which holds memory until it is given back
+function leaveChat() {
+  window.speechSynthesis?.cancel();
+  for (const src of videos.values()) URL.revokeObjectURL(src);
+  videos.clear();
+}
+
 let pictures = []; // JPEG as base64, sent with the next message
 // Shows a picture or a video the model made. A WebM file starts with these letters in base64.
 function made(data) {
   if (!data.startsWith('GkXf')) return el('a', { href: `data:image/jpeg;base64,${data}`, download: 'titanium.jpg', title: 'Save picture' }, picture(data, 'Picture made for you'));
-  const src = URL.createObjectURL(new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type: 'video/webm' })); // phones do not play a data address
+  if (!videos.has(data)) videos.set(data, URL.createObjectURL(new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type: 'video/webm' }))); // phones do not play a data address
+  const src = videos.get(data);
   return el('div', {}, el('video', { src, controls: true, loop: true, muted: true, playsInline: true, ariaLabel: 'Video made for you' }), el('a', { href: src, download: 'titanium.webm' }, 'Save video'));
 }
 const picture = (data, alt) => el('img', { src: `data:image/jpeg;base64,${data}`, alt });
@@ -712,21 +740,55 @@ function showPlan({ steps, done }, node) {
   if (old) old.replaceWith(list); else node.prepend(list);
 }
 
+function noModel() {
+  openModels();
+  throw new Error(state.user.role === 'admin' ? 'Download a model first.' : 'There is no model here yet. Ask the admin to download one.');
+}
+
+// "/preload" loads the chosen model, "/preload qwen" the one with that in its name, so the first answer comes sooner.
+async function preload(name) {
+  const makers = readyMakers().map((k) => state[k].id);
+  const models = [...$('model').options].filter((o) => o.value && !makers.includes(o.value));
+  if (!models.length) noModel();
+  const wanted = name.toLowerCase();
+  const names = (o) => [o.value.replace(/^ollama\//, ''), o.text.replace(/ \(Ollama\)$/, '')].map((t) => t.toLowerCase()); // or "llama" would fit every model in Ollama
+  const exact = models.filter((o) => names(o).includes(wanted) || [o.value, o.text].some((t) => t.toLowerCase() === wanted));
+  const found = exact.length ? exact : models.filter((o) => (wanted ? names(o).some((t) => t.includes(wanted)) : o.selected));
+  if (!found.length) throw new Error(wanted ? `No model has “${name}” in its name.` : 'Choose a chat model first, or write its name after /preload.');
+  if (found.length > 1) throw new Error(`Write more of the name: ${found.map((o) => o.text).join(', ')}.`);
+  const [{ value: model, text }] = found;
+  $('model').value = localStorage.model = model;
+  drawMode();
+  $('prompt').value = '';
+  toast(`Loading ${text} into memory…`);
+  clearTimeout(toastTimer); // stays until it is done
+  try { await api('POST /api/preload', { model }); } catch (e) {
+    $('toast').hidePopover();
+    throw place !== 'here' && /shared link/.test(e.message) ? new Error(`Titanium on ${placeName()} is too old for this. Update it there, or just send a message.`) : e;
+  }
+  toast(`${text} is ready.`);
+  await refresh();
+}
+
+let sentAt = 0;
 async function sendMessage() {
-  if (answering) return answering.abort();
+  if (answering) { if (Date.now() - sentAt > 500) answering.abort(); return; } // the second click of a double click is no Stop
   const content = $('prompt').value.trim();
+  const command = /^\/preload(?:\s+(.+))?$/i.exec(content);
+  if (command) return preload(command[1] ?? '');
   const model = $('model').value;
   const images = pictures;
   const maker = drawing();
   if (!content && !images.length) return;
-  if (!model) { openModels(); throw new Error('Download a model first.'); }
+  if (!model) noModel();
 
+  opening++;
+  sentAt = Date.now();
   const abort = new AbortController();
-  const wasNew = !chatId;
   const mine = addMessage('user');
   mine.show(content, '', images);
   const reply = addMessage('assistant');
-  reply.body.replaceChildren(el('p', { className: 'quiet waiting' }, maker ? 'Getting ready to draw…' : state.loaded === model ? 'Thinking…' : model.startsWith('ollama/') ? 'Waiting for Ollama…' : 'Loading the model into memory…'));
+  reply.body.replaceChildren(el('p', { className: 'quiet waiting' }, maker ? 'Getting ready to draw…' : state.drawing ? 'Waiting for a picture or a video to be finished…' : state.loaded === model ? 'Thinking…' : model.startsWith('ollama/') ? 'Waiting for Ollama…' : 'Loading the model into memory…'));
   $('prompt').value = '';
   usePictures([]);
   $('scroll').scrollTop = $('scroll').scrollHeight;
@@ -753,10 +815,10 @@ async function sendMessage() {
       method: 'POST', signal: abort.signal, headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ chatId, model, content, images, ...(maker && { shape: $('shape').value }), params: { ...params, tools: state.user.tools && params.tools, chrome: !!target } }),
     });
-    if (!res.ok) throw new Error((await res.json()).error.message);
+    if (!res.ok) throw new Error((await res.json().catch(() => null))?.error.message ?? 'Titanium did not answer. Check that it is still running.');
     started = true;
     if (!abort.signal.aborted) chatId = Number(res.headers.get('x-chat-id'));
-    if (wasNew) markChat().catch(() => {});
+    markChat().catch(() => {});
     for await (const line of lines(res.body)) {
       const part = JSON.parse(line);
       if (part.error) throw new Error(part.error);
@@ -783,7 +845,7 @@ async function sendMessage() {
       frame ||= requestAnimationFrame(paint);
     }
   } catch (e) {
-    if (!started && mine.node.isConnected) { // nothing was saved: give the text back
+    if (!started) { // nothing was saved: give the text back
       mine.node.remove();
       reply.node.remove();
       if (!$('messages').childElementCount) $('messages').append(hello());
@@ -878,6 +940,7 @@ const toolbox = {
   tour: () => { showPage('chat'); requestAnimationFrame(() => tour()); },
   signOut: async () => { await api('POST /api/signout'); location.reload(); },
   chatsChanged: markChat,
+  chatDeleted: (id) => { if (id === chatId) clearChat(); },
   chatsDeleted: async () => { clearChat(); await markChat(); },
   defaultsChanged: () => { if (!chatId) useParams(state.user.params); },
 };
@@ -946,7 +1009,11 @@ $('prompt').onkeydown = (e) => {
   }
 };
 $('model').onchange = () => { localStorage.model = $('model').value; drawMode(); };
-$('unload').onclick = attempt(act('POST /api/unload'));
+$('unload').onclick = attempt(async () => {
+  await refresh();
+  if (state.busy && !confirm('Someone is getting an answer from the model. Unload it anyway?')) return;
+  await act('POST /api/unload', { anyway: true })();
+});
 $('search').onsubmit = (e) => { e.preventDefault(); search(e.target.q.value.trim()); };
 document.querySelectorAll('.menu').forEach((b) => { b.onclick = (e) => { e.stopPropagation(); document.body.classList.toggle('menu-open'); }; });
 document.addEventListener('click', (e) => { if (!$('side').contains(e.target)) document.body.classList.remove('menu-open'); });
@@ -954,7 +1021,7 @@ document.addEventListener('keydown', (e) => {
   if (!hub || e.isComposing) return;
   if (e.key === 'Escape' && !e.shiftKey) {
     if (document.body.classList.contains('menu-open')) document.body.classList.remove('menu-open');
-    else if (!document.querySelector(':popover-open:not(#toast)')) answering?.abort();
+    else if (!document.querySelector(':popover-open:not(#toast):not(#hardware-panel)') && !(CSS.supports('selector(:open)') && document.querySelector('select:open'))) answering?.abort();
   } else if (e.key === 'Escape') { showPage('chat'); $('prompt').focus(); }
   else if (e.ctrlKey && e.shiftKey && e.code === 'KeyO') { e.preventDefault(); newChat(); }
   else if (e.ctrlKey && e.key === '.') { e.preventDefault(); enterSettings('preferences'); }
@@ -965,5 +1032,5 @@ startGlass();
 try {
   await showApp();
 } catch {
-  try { showAuth(await api('GET /api/setup')); } catch (e) { toast(e.message); }
+  try { showAuth(await api('GET /api/setup')); } catch (e) { toast(e.message); clearTimeout(toastTimer); } // the only text on the page, so it stays
 }

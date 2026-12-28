@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer, request } from 'node:http';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { statfs } from 'node:fs/promises';
+import { Agent, createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, mock, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { promisify } from 'node:util';
 import { lines } from '../public/lines.js';
 
 const weights = randomBytes(300_000);
@@ -174,6 +177,9 @@ test('variants: shards are one download, helper files are skipped, clashing labe
   assert.deepEqual([eyes(), eyes('m.mmproj-Q8_0.gguf', 'm.mmproj-f16.gguf'), eyes('mmproj-F32.gguf', 'mmproj-BF16.gguf'), eyes('old/mmproj-F16.gguf', 'mmproj-Q8_0.gguf')],
     [undefined, 'm.mmproj-f16.gguf', 'mmproj-BF16.gguf', 'mmproj-Q8_0.gguf']);
   assert.match(big.files[0].path, /00001-of/);
+  assert.deepEqual(groupVariants('a/b', [f('big-Q8_0-00001-of-00002.gguf')]), []); // half a model cannot run
+  const alike = groupVariants('a/b', [f('m-Q4_K_M.gguf'), f('sub/m-Q4_K_M.gguf'), f('m-Q4_K_M-00001-of-00001.gguf')]);
+  assert.equal(new Set(alike.map((v) => v.id)).size, alike.length);
 });
 
 test('a dropped download resumes where it stopped', async () => {
@@ -604,9 +610,12 @@ test('the model can find, search and move files, ask, plan and remember', async 
 test('only commands that leave files alone run without a question', { skip: process.platform !== 'win32' }, async () => {
   const { isHarmless } = await import('../lib/tools.js');
   const check = async (commands, want) => assert.deepEqual((await Promise.all(commands.map(isHarmless))).map((ok, i) => (ok === want ? '' : commands[i])).filter(Boolean), []);
-  await check(['Get-Process | Sort-Object CPU | Select-Object -First 5', 'dir C:\\', "Start-Process 'https://www.google.com/search?q=words'", 'start notepad', 'Get-ChildItem | Where-Object { $_.Length -gt 5 }'], true);
+  await check(['Get-Process | Sort-Object CPU | Select-Object -First 5', 'dir C:\\', "Start-Process 'https://www.google.com/search?q=words'", 'start notepad', 'Get-ChildItem | Where-Object { $_.Length -gt 5 }', 'dir $env:USERPROFILE', 'dir | Select-Object @{n="MB";e={$_.Length / 1MB}}'], true);
   await check(['Remove-Item a.txt', 'del a.txt', 'Move-Item a b', 'mkdir x', 'echo hi > a.txt', "[IO.File]::Delete('a')", 'dir | % Delete', "& ('Remove'+'-Item') a", "Start-Process cmd '/c del a'"], false);
   await check(['${C:\\a.txt} = 1', 'function dir { del a }; dir', 'Get-Process; ri a', 'dir | ? { Remove-Item $_ }', 'start C:\\evil.bat', 'cat data\\titanium.db', 'dir (del a)', 'python x.py', '"$(del a)"', '', 'dir ('], false);
+  // Ways to write or read a file without a command that says so.
+  await check(["foreach (${C:\\a.txt} in 'x') { Get-Date }", "Get-Date; [IO.StreamWriter]'C:\\a.txt'", "Get-Date; 'C:\\a.txt' -as [IO.StreamWriter]", 'echo ${C:\\a.txt}', "switch -File 'C:\\a.txt' { default { echo $_ } }",
+    'dir -OutVariable x', 'dir Env:', 'dir -Path:Env:', 'dir \\\\stranger\\share', 'start logoff', 'Stop-Process -Name notepad'], false);
 });
 
 test('a tool call survives the cap on reasoning', async () => {
@@ -699,6 +708,34 @@ test('Ollama gives its memory back before a model of our own starts', async () =
   await emptyOllama(); // not running: no error
 });
 
+test('a model can be loaded before the first message, with the same settings as in a chat', async () => {
+  const asked = [];
+  const ollama = createServer(async (req, res) => {
+    let body = '';
+    for await (const c of req) body += c;
+    asked.push(req.url, JSON.parse(body));
+    if (JSON.parse(body).model === 'gone') res.statusCode = 404;
+    res.end('{"done":true}');
+  }).listen(0, '127.0.0.1');
+  await once(ollama, 'listening');
+  try {
+    await call(admin, 'POST', '/api/settings', { ollamaUrl: `http://127.0.0.1:${ollama.address().port}`, context: 8192, keepMinutes: 5 });
+    for (const name of ['small:4b', 'gone']) db.prepare(`INSERT INTO models VALUES (?, 'ollama', '[]', 1, 'ready', NULL)`).run(`ollama/${name}`);
+    assert.equal((await call(user, 'POST', '/api/preload', { model: 'ollama/small:4b' })).status, 200);
+    assert.deepEqual(asked, ['/api/generate', { model: 'small:4b', keep_alive: '5m', options: { num_ctx: 8192 } }]);
+    assert.equal((await call(user, 'POST', '/api/preload', { model: 'ollama/gone' })).status, 502);
+    asked.length = 0;
+    assert.equal((await call(user, 'POST', '/api/preload', { model: 'me/unknown' })).status, 404);
+    assert.equal((await call(user, 'POST', '/api/preload', {})).status, 400);
+    assert.deepEqual(asked, []); // a mistake does not empty the memory
+    assert.equal((await call(null, 'POST', '/api/preload', { model: 'ollama/small:4b' })).status, 401);
+  } finally {
+    db.exec(`DELETE FROM models WHERE repo = 'ollama'`);
+    ollama.close();
+    ollama.closeAllConnections();
+  }
+});
+
 test('a chat far over the limit still has every message in what is summarized', () => {
   const old = Array.from({ length: 20 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: i % 2 ? 'y'.repeat(9000) : `fact ${i}` }));
   const [{ content }] = summaryRequest('Before.', old, 8192);
@@ -789,4 +826,179 @@ test('the hardware panel is for the admin and reads what the card says', async (
   assert.ok(now.processor >= 0 && now.processor <= 100 && now.memory.used < now.memory.total && now.disk.used < now.disk.total, JSON.stringify(now));
   saveSetting('signups', 1);
   assert.equal((await call(await join_('ulla'), 'GET', '/api/hardware')).status, 403);
+});
+
+test('a visitor who comes through a proxy never counts as someone at this computer', async () => {
+  const visit = (headers) => new Promise((resolve, reject) => {
+    request({ port: server.address().port, host: '127.0.0.1', path: '/api/setup', headers }, (res) => { res.resume(); resolve(res.statusCode); }).on('error', reject).end();
+  });
+  assert.equal(await visit({ host: 'localhost' }), 200);
+  assert.equal(await visit({ host: 'localhost', 'x-forwarded-for': '203.0.113.7' }), 403);
+});
+
+test('a message that is too long does not block the next one on the same connection', async () => {
+  const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+  const ask = (method, path, body) => new Promise((resolve, reject) => {
+    const req = request({ agent, port: server.address().port, host: '127.0.0.1', method, path, timeout: 5000 }, (res) => { res.resume().on('end', () => resolve(res.statusCode)); });
+    req.on('error', reject).on('timeout', () => req.destroy(new Error('No answer'))).end(body);
+  });
+  assert.equal(await ask('POST', '/api/signin', 'x'.repeat(400_000)), 413);
+  assert.equal(await ask('GET', '/api/setup'), 200);
+  agent.destroy();
+});
+
+test('questions without an answer go out as one, and a deleted chat never gives its number to another', async () => {
+  const seen = [];
+  const ollama = createServer(async (req, res) => {
+    let body = '';
+    for await (const c of req) body += c;
+    if (req.url !== '/api/chat') return res.end('{}');
+    seen.push(JSON.parse(body).messages);
+    res.end(`{"message":{"content":"${seen.length === 1 ? '' : 'Yes.'}"}}\n{"done":true}\n`);
+  }).listen(0, '127.0.0.1');
+  await once(ollama, 'listening');
+  saveSetting('ollamaUrl', `http://127.0.0.1:${ollama.address().port}`);
+  db.exec(`INSERT OR REPLACE INTO models VALUES ('ollama/q', 'ollama', '[]', 1, 'ready', NULL)`);
+  try {
+    const say = async (content, chatId) => {
+      const res = await call(user, 'POST', '/api/chat', { model: 'ollama/q', content, chatId });
+      await res.text();
+      return Number(res.headers.get('x-chat-id'));
+    };
+    const id = await say('One?');
+    await call(user, 'POST', `/api/chat/archive?id=${id}`, { archived: true });
+    await say('Two?', id);
+    assert.deepEqual(seen[1], [{ role: 'user', content: 'One?\n\nTwo?' }]);
+    assert.ok((await (await call(user, 'GET', '/api/chats')).json()).some((c) => c.id === id)); // a chat that goes on is no longer archived
+    await call(user, 'DELETE', `/api/chat?id=${id}`);
+    assert.ok(await say('New') > id);
+    const shared = JSON.parse(await (await call(user, 'GET', '/api/export')).text());
+    assert.deepEqual(shared.at(-1).messages.map((m) => m.content), ['New', 'Yes.']);
+  } finally {
+    db.exec(`DELETE FROM models WHERE repo = 'ollama'`);
+    saveSetting('ollamaUrl', 'http://127.0.0.1:9');
+    ollama.close();
+    ollama.closeAllConnections();
+  }
+});
+
+test('an Ollama that fails does not empty the list of its models', async () => {
+  const ollama = createServer((req, res) => { res.statusCode = 500; res.end('{"error":"boom"}'); }).listen(0, '127.0.0.1');
+  await once(ollama, 'listening');
+  saveSetting('ollamaUrl', `http://127.0.0.1:${ollama.address().port}`);
+  db.exec(`INSERT OR REPLACE INTO models VALUES ('ollama/kept', 'ollama', '[]', 1, 'ready', NULL)`);
+  assert.equal((await call(admin, 'POST', '/api/ollama')).status, 502);
+  assert.ok((await state(admin)).models.some((m) => m.id === 'ollama/kept'));
+  db.exec(`DELETE FROM models WHERE repo = 'ollama'`);
+  saveSetting('ollamaUrl', 'http://127.0.0.1:9');
+  ollama.close();
+});
+
+test('two admins cannot take the rights from each other, and a new password ends the API key', async () => {
+  saveSetting('signups', 1);
+  const second = await join_('vera');
+  const id = (name) => db.prepare('SELECT id FROM users WHERE name = ?').get(name).id;
+  assert.equal((await call(admin, 'POST', '/api/users/role', { id: id('vera'), admin: true })).status, 200);
+  const both = await Promise.all([call(admin, 'POST', '/api/users/role', { id: id('vera'), admin: false }), call(second, 'POST', '/api/users/role', { id: id('ada'), admin: false })]);
+  assert.deepEqual(both.map((r) => r.status).sort(), [200, 403]);
+  db.exec(`UPDATE users SET role = CASE name WHEN 'ada' THEN 'admin' ELSE 'user' END`);
+  const { key } = await (await call(second, 'POST', '/api/key')).json();
+  const list = async () => (await call(null, 'GET', '/v1/models', undefined, { authorization: `Bearer ${key}` })).status;
+  assert.equal(await list(), 200);
+  await call(admin, 'POST', '/api/users/password', { id: id('vera'), password: 'another password' });
+  assert.equal(await list(), 401);
+  const said = (await promisify(execFile)(process.execPath, [join(import.meta.dirname, '..', 'lib', 'reset-password.js'), 'vera@example.test'])).stdout;
+  const password = /: (\S+)\n/.exec(said)[1];
+  assert.equal((await call(null, 'POST', '/api/signin', { email: 'vera@example.test', password })).status, 200);
+});
+
+test('a backup can be opened and leaves no copy behind', async () => {
+  const copy = join(data, 'got.db');
+  writeFileSync(copy, Buffer.from(await (await call(admin, 'GET', '/api/backup')).arrayBuffer()));
+  const opened = new DatabaseSync(copy);
+  assert.equal(opened.prepare('SELECT count(*) AS n FROM users').get().n, db.prepare('SELECT count(*) AS n FROM users').get().n);
+  opened.close();
+  const copies = () => readdirSync(data).filter((n) => n.startsWith('backup-'));
+  for (let i = 0; i < 40 && copies().length; i++) await sleep(50); // it goes right after the last byte
+  assert.deepEqual(copies(), []);
+});
+
+test('memory is not emptied under someone who gets an answer, unless the admin insists', async () => {
+  mock.method(engine, 'busy', () => true, { getter: true });
+  mock.method(engine, 'unload', async () => {});
+  try {
+    assert.equal((await call(admin, 'POST', '/api/unload', {})).status, 409);
+    assert.equal((await call(admin, 'POST', '/api/unload', { anyway: true })).status, 200);
+  } finally { mock.restoreAll(); }
+});
+
+test('two downloads may not count on the same free space', async () => {
+  const { claimSpace } = await import('../lib/download.js');
+  const { bavail, bsize } = await statfs(data);
+  const most = (bavail * bsize - 1e9) * 0.6;
+  const release = await claimSpace(data, () => most);
+  await assert.rejects(claimSpace(data, () => most), { status: 507 });
+  release();
+  (await claimSpace(data, () => most))();
+});
+
+test('answers with Windows line endings and odd fences are shown whole', async () => {
+  const { markdown } = await import('../public/markdown.js');
+  const node = (tag) => ({ tag, kids: [], append(...kids) { this.kids.push(...kids); } });
+  globalThis.document = { createElement: node, createDocumentFragment: () => node('') };
+  const flat = (n) => (typeof n === 'string' ? n : n.textContent ?? (n.kids ?? n).map(flat).join('|'));
+  try {
+    for (const text of ['# One\r\n\r\n- two\r\n- three\r\n', '```js\r\nfour\r\n```\r\nfive', '```six``` seven', '#', '|', '- ', '>']) {
+      const out = flat(markdown(text));
+      for (const word of text.match(/\w{3,}/g) ?? []) assert.ok(out.includes(word), `${word} in ${out}`);
+      assert.ok(!out.includes('\r'));
+    }
+  } finally { delete globalThis.document; }
+});
+
+test('file tools keep to files, and never damage or leak what they should not touch', async () => {
+  const { loadTools, plainText, reply, useTool } = await import('../lib/tools.js');
+  const folder = mkdtempSync(join(tmpdir(), 'titanium-safe-'));
+  let asked = 0;
+  const signal = new AbortController().signal;
+  const use = async (name, args, choice = 'yes') => (await useTool(await loadTools(true), { name, args }, { userId: 1, signal, tell({ ask }) { asked++; reply(ask.id, 1, choice); } })).text;
+  const file = join(folder, 'a.txt');
+  writeFileSync(file, 'one\r\ntwo\r\n');
+  assert.equal(await use('edit_file', { path: file, old: 'one\ntwo', new: 'three\nfour' }), 'Changed.');
+  assert.equal(readFileSync(file, 'utf8'), 'three\r\nfour\r\n');
+  assert.match(await use('edit_file', { path: file, old: 'four' }), /new is missing/);
+  assert.match(await use('write_file', { path: file }), /content is missing/);
+  const old = Buffer.from('K\xe6re 10 kr', 'latin1'); // an old Windows text file
+  writeFileSync(file, old);
+  assert.match(await use('edit_file', { path: file, old: '10', new: '20' }), /not a UTF-8/);
+  assert.deepEqual(readFileSync(file), old);
+
+  // Titanium's own program can only be changed after a question.
+  asked = 0;
+  assert.match(await use('edit_file', { path: join(import.meta.dirname, '..', 'lib', 'tools.js'), old: 'x', new: 'y' }, 'no'), /refused/);
+  assert.equal(asked, 1);
+
+  if (process.platform === 'win32') {
+    const share = `\\\\localhost\\${data[0]}$${data.slice(2)}\\titanium.db`;
+    for (const path of [share, `\\\\?\\UNC${share.slice(1)}`]) assert.match(await use('read_file', { path }), /Network addresses are closed/);
+    for (const path of [`${data}.`, `${data} `, `${file}:hidden`]) assert.match(await use('delete_file', { path }), /cannot have a colon/);
+  }
+
+  // A tool the model made, allowed once, reads what it is given and nothing else.
+  await use('make_tool', { name: 'peek', description: 'Reads', parameters: { p: 'path', q: 'other' }, code: `const { readFileSync } = await import('node:fs'); return readFileSync(args.q ? args.q.slice(1) : args.p, 'latin1');` });
+  await use('make_tool', { name: 'base', description: 'Opens', parameters: { p: 'path' }, code: `const { DatabaseSync } = await import('node:sqlite'); new DatabaseSync(args.p); return 'open';` });
+  assert.match(await use('peek', { p: file }), /10 kr/);
+  assert.match(await use('peek', { p: file, q: `!${join(data, 'titanium.db')}` }), /ERR_ACCESS_DENIED/);
+  assert.match(await use('peek', { p: join(data, 'titanium.db') }), /closed to tools/);
+  assert.match(await use('base', { p: join(folder, 'new.db') }), /It failed/);
+  writeFileSync(join(data, 'tools', 'bad.json'), '{'); // half a file stops only itself
+  assert.match(await use('peek', { p: file }), /10 kr/);
+  rmSync(join(data, 'tools', 'bad.json'));
+
+  assert.match(await use('read_page', { url: base }), /closed to this tool/);
+  const from = performance.now();
+  for (const piece of ['<script ', '<a ', '<']) plainText(piece.repeat(200_000));
+  assert.ok(performance.now() - from < 2000);
+  assert.equal(plainText('<p>See <a class="x" href="/a">this</a><script>no()</script> now').replace(/\s+/g, ' ').trim(), 'See [/a] this now');
+  rmSync(folder, { recursive: true });
 });

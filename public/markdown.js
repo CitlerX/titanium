@@ -58,11 +58,11 @@ function list(rows, at) {
 
 export function markdown(source) {
   const out = document.createDocumentFragment();
-  const rows = source.split('\n');
+  const rows = source.split(/\r\n|[\r\n\u2028\u2029]/);
   let i = 0;
   while (i < rows.length) {
     const row = rows[i];
-    const fence = /^\s*(```+|~~~+)/.exec(row)?.[1];
+    const fence = /^\s*(```+(?=[^`]*$)|~~~+)/.exec(row)?.[1];
     if (fence) {
       const code = [];
       while (++i < rows.length && !rows[i].trim().startsWith(fence)) code.push(rows[i]);
@@ -81,9 +81,9 @@ export function markdown(source) {
       out.append(el('div', { className: 'wide' }, table));
       continue;
     }
-    const block = [];
+    const block = [rows[i++]]; // always at least this row, or the loop would never end
     const isList = ITEM.test(row);
-    while (i < rows.length && rows[i].trim() && !/^\s*(```|~~~)|^#{1,6}\s/.test(rows[i]) && (isList || !block.length || !ITEM.test(rows[i]))) block.push(rows[i++]);
+    while (i < rows.length && rows[i].trim() && !/^\s*(```[^`]*$|~~~)|^#{1,6}\s/.test(rows[i]) && (isList || !ITEM.test(rows[i]))) block.push(rows[i++]);
     if (isList) for (let at = 0; at < block.length;) { const [node, next] = list(block, at); out.append(node); at = next; }
     else if (row.startsWith('>')) out.append(el('blockquote', {}, ...inline(block.map((r) => r.replace(/^>\s?/, '')).join('\n'))));
     else out.append(el('p', {}, ...inline(block.join('\n'))));

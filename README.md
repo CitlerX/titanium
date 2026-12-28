@@ -59,6 +59,8 @@ cd titanium
 node server.js
 ```
 
+To update, open the `titanium` folder in a terminal, then run `git pull` and `node server.js`.
+
 ### First use
 
 Open http://localhost:3000 and create the first account, which becomes the admin. On the Models page, install the engine ([llama.cpp](https://github.com/ggml-org/llama.cpp), about 30 MB), then download a model.
@@ -67,7 +69,11 @@ Ready-made engines exist for Windows and Linux (x64 and ARM, using Vulkan for NV
 
 ## Accounts
 
-The admin installs the engine and downloads, deletes and unloads models. Everyone else can chat. Each person sees only their own chats. Only the admin can add people, under Settings, Users, unless new accounts are allowed under Authentication. The admin can set a new password for someone who forgot theirs, but nobody can do that for the admin.
+The admin installs the engine and downloads, deletes and unloads models. Everyone else can chat, once the admin has turned on **May use this computer** for them under Settings, Users. Each person sees only their own chats. Only the admin can add people, under Settings, Users, unless new accounts are allowed under Authentication. The admin can set a new password for someone who forgot theirs, but nobody can do that for the admin. If you are locked out yourself, open a terminal in the Titanium folder on the computer it runs on and write your own email here. It prints a new password:
+
+```
+node lib/reset-password.js you@example.com
+```
 
 Titanium only accepts connections from the computer it runs on, and through Tailscale if you turn on phone access.
 
@@ -104,10 +110,11 @@ A web page can try to trick a model into clicking something or sending text from
 
 ## Let the model use your computer
 
-The screen button next to the microphone lets the model work with files, web pages, programs, the mouse and the keyboard, and make new tools for itself. It asks before it makes, moves or deletes files, before each use of a tool it made itself for changing files, and before commands that are not known to leave files alone. Everything else happens without asking, also changes inside a file, clicks and typing. A click or typed text can delete files in another program, and Titanium cannot tell. Read a command or a new tool before you allow it: it runs with all your rights.
+The screen button next to the microphone lets the model work with files, web pages, programs, the mouse and the keyboard, and make new tools for itself. It asks before it makes, moves or deletes files, before each use of a tool it made itself for changing files, and before commands that are not known to leave files alone. It also asks before it changes Titanium's own program or a script. Everything else happens without asking, also changes inside other text files, clicks and typing. A click or typed text can delete files in another program, and Titanium cannot tell. Read a command or a new tool before you allow it: it runs with all your rights.
 
 - Only the admin can use this, on the computer itself or over your own Tailscale network. It is off on the public address and through a shared link.
 - It can find and search files, read, change, move and delete them, look at pictures and the screen, use the mouse and keyboard, run PowerShell, show a plan, ask you a question, and remember facts for later chats. You can remove those facts under Settings, Personalization. If a tool is missing, it can write one.
+- It cannot open Titanium's own data, folders on other computers, or web pages on your home network, and it cannot type in a terminal window.
 - It searches the web through Chrome, so choose a computer for Chrome too if you want that.
 - Deleted files go to the recycle bin. The previous version of a changed file is kept in `data/undo`, and new tools are in `data/tools`.
 - The screen, mouse and keyboard tools need Windows. The model gets the buttons, fields and text of the window in front from Windows itself, and picks a number instead of guessing a place. In windows that do not tell what is in them, such as most games, it has to go by the picture, which needs an Ollama model that can see and is less exact.
@@ -147,6 +154,10 @@ A model can only read a limited amount at a time (Settings, context length). Whe
 
 Press the microphone beside the message field, speak, and press it again. The first time, the admin installs [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and a speech model under Settings, Audio (583 MB). The sound is turned into text on the computer that runs Titanium and is not saved. The language follows the country the computer is set to, and you can change it on the same page.
 
+## Load a model before you write
+
+Write `/preload` in the message field to load the chosen model into memory, so the first answer comes sooner. `/preload qwen` finds a model by a part of its name and chooses it. A new model takes the place of the one before, and it leaves memory again after the time under Settings, Keep in memory.
+
 ## Models bigger than memory
 
 [colibrì](https://github.com/JustVugg/colibri) by Vincenzo Fornaro runs mixture-of-experts models of hundreds of billions of parameters by reading most of the model from the disk while it writes. Expect a few tokens a second at best. A fast NVMe drive helps most.
@@ -174,6 +185,15 @@ curl http://localhost:3000/v1/chat/completions \
 
 `GET /v1/models` lists the names you can use.
 
+## Put a backup back
+
+Settings, Database makes a backup of all accounts, chats and settings. To use one:
+
+1. Stop Titanium.
+2. Open the `data` folder inside the Titanium folder. Move `titanium.db`, `titanium.db-wal` and `titanium.db-shm` to another place. The last two are not always there.
+3. Copy the backup into `data` and name it `titanium.db`.
+4. Start Titanium.
+
 ## Settings
 
 Under the message field you choose how much the model thinks: Off, Low, Medium, High, or Auto, which leaves it to the model. Models with their own levels get those. For other models, Low stops the reasoning after 512 tokens and Medium after 2048. The controls button beside it sets the system prompt, temperature and similar for that chat.
@@ -197,6 +217,6 @@ One model is in memory at a time.
 
 ## Develop
 
-`npm test` runs the tests. They use no network and no real model. The server is `server.js` and `lib/`; the interface is plain HTML, CSS and JavaScript in `public/`, with no build step.
+`npm test` runs the tests. They use no network and no real model. The server is `main.js` and `lib/`, started by `server.js`; the interface is plain HTML, CSS and JavaScript in `public/`, with no build step.
 
 MIT licensed.
