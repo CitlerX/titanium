@@ -67,7 +67,11 @@ The screen button next to the microphone lets the model work with files, web pag
 
 ## Send pictures
 
-Press the picture button beside the message field, paste a picture, or drag it into the chat. Up to 4 fit in a message. They are made smaller in the browser and saved with the chat. Only Ollama models with vision can see them for now.
+Press the picture button beside the message field, paste a picture, or drag it into the chat. Up to 4 fit in a message. They are made smaller in the browser and saved with the chat. Models from Ollama and Hugging Face can see them if they were made for it; Titanium downloads the extra file (`mmproj`) together with the model. A model that you downloaded before this was added must be deleted and downloaded again. Models that run from the disk through colibrì cannot see pictures.
+
+## Long chats
+
+A model can only read a limited amount at a time (Settings, context length). When a chat gets close to that, the model writes a summary of the older messages and works from that and the newest ones. You still see the whole chat. Models that run from the disk are too slow to write a summary, so they only leave the oldest messages out.
 
 ## Speak your message
 

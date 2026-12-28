@@ -47,10 +47,13 @@ const { server } = await import('../server.js');
 const { groupVariants } = await import('../lib/models.js');
 const { download } = await import('../lib/download.js');
 const { engine } = await import('../lib/engine.js');
+const { emptyOllama } = await import('../lib/ollama.js');
+const { summaryRequest } = await import('../lib/compact.js');
 const { cleanParams, thinkingOptions } = await import('../lib/params.js');
 const { MAX_BYTES, isQuiet, localLanguage, speech, wav } = await import('../lib/speech.js');
 const { db, saveSetting } = await import('../lib/db.js');
 const kept = db.prepare('SELECT title, params FROM chats WHERE id = 7').get();
+saveSetting('ollamaUrl', 'http://127.0.0.1:9'); // never the real Ollama on this computer: starting a model empties it
 db.exec('DELETE FROM users'); // so the first account below becomes admin
 if (!server.listening) await once(server, 'listening');
 const base = `http://localhost:${server.address().port}`;
@@ -165,7 +168,11 @@ test('variants: shards are one download, helper files are skipped, clashing labe
   ]);
   assert.deepEqual(got.map((v) => v.id).sort(), ['a/b:Q8_0', 'a/b:UD-Q4_K_XL', 'a/b:x-Q5_K_M', 'a/b:y-Q5_K_M']);
   const big = got.find((v) => v.label === 'Q8_0');
-  assert.equal(big.size, 20);
+  assert.equal(big.size, 30);
+  assert.deepEqual(big.files.map((x) => x.path), ['big-Q8_0-00001-of-00002.gguf', 'big-Q8_0-00002-of-00002.gguf', 'mmproj-F16.gguf']);
+  const eyes = (...paths) => groupVariants('a/b', ['m-Q4_K_M.gguf', ...paths].map(f))[0].files[1]?.path;
+  assert.deepEqual([eyes(), eyes('m.mmproj-Q8_0.gguf', 'm.mmproj-f16.gguf'), eyes('mmproj-F32.gguf', 'mmproj-BF16.gguf'), eyes('old/mmproj-F16.gguf', 'mmproj-Q8_0.gguf')],
+    [undefined, 'm.mmproj-f16.gguf', 'mmproj-BF16.gguf', 'mmproj-Q8_0.gguf']);
   assert.match(big.files[0].path, /00001-of/);
 });
 
@@ -660,6 +667,76 @@ test('pictures reach a model that can see, stay in the chat, and are refused by 
     const chat = await (await call(cookie, 'GET', `/api/chat?id=${chatId}`)).json();
     assert.deepEqual([chat.title, chat.messages[0].images, chat.messages[1].images], ['Picture', [jpeg], []]);
   } finally {
+    ollama.close();
+    ollama.closeAllConnections();
+  }
+});
+
+test('Ollama gives its memory back before a model of our own starts', async () => {
+  let loaded = [{ name: 'big:9b' }];
+  const asked = [];
+  const ollama = createServer(async (req, res) => {
+    let body = '';
+    for await (const c of req) body += c;
+    if (req.url === '/api/ps') return res.end(JSON.stringify({ models: loaded }));
+    asked.push(req.url, JSON.parse(body));
+    setTimeout(() => { loaded = []; }, 300); // it needs a moment
+    res.end('{"done":true}');
+  }).listen(0, '127.0.0.1');
+  await once(ollama, 'listening');
+  try {
+    await call(admin, 'POST', '/api/settings', { ollamaUrl: `http://127.0.0.1:${ollama.address().port}` });
+    await emptyOllama();
+    assert.deepEqual([loaded, asked], [[], ['/api/generate', { model: 'big:9b', keep_alive: 0 }]]);
+  } finally {
+    ollama.close();
+    ollama.closeAllConnections();
+  }
+  await emptyOllama(); // not running: no error
+});
+
+test('a chat far over the limit still has every message in what is summarized', () => {
+  const old = Array.from({ length: 20 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: i % 2 ? 'y'.repeat(9000) : `fact ${i}` }));
+  const [{ content }] = summaryRequest('Before.', old, 8192);
+  for (let i = 0; i < 20; i += 2) assert.ok(content.includes(`User: fact ${i}\n`));
+  assert.ok(content.length < 8192 * 2.2 && content.length > 8192 * 1.4, `${content.length}`);
+  assert.ok(content.includes('Before.'));
+});
+
+test('a long chat is summarized once, keeps its newest messages, and says when an answer is cut off', async () => {
+  const seen = [];
+  const ollama = createServer(async (req, res) => {
+    let body = '';
+    for await (const c of req) body += c;
+    body = body && JSON.parse(body);
+    if (req.url === '/api/tags') return res.end(JSON.stringify({ models: [{ name: 'talker', size: 1e9 }] }));
+    if (req.url === '/api/show') return res.end(JSON.stringify({ capabilities: ['completion'] }));
+    seen.push(body.messages);
+    const summary = body.messages[0].content.startsWith('Below is the first part');
+    res.end(`{"message":{"content":"${summary ? 'They like tea.' : 'x'.repeat(3000)}"}}\n{"done":true,"done_reason":"${body.messages.at(-1).content === 'cut' ? 'length' : 'stop'}","eval_count":2}\n`);
+  }).listen(0, '127.0.0.1');
+  await once(ollama, 'listening');
+  try {
+    await call(admin, 'POST', '/api/settings', { ollamaUrl: `http://127.0.0.1:${ollama.address().port}`, context: 4096 });
+    await call(admin, 'POST', '/api/ollama');
+    let chatId;
+    const say = async (content) => {
+      const res = await call(admin, 'POST', '/api/chat', { model: 'ollama/talker', content, chatId });
+      chatId = Number(res.headers.get('x-chat-id'));
+      return (await res.text()).trim().split('\n').map((l) => JSON.parse(l)).filter((p) => p.note).map((p) => p.note);
+    };
+    assert.deepEqual([await say('1'), await say('2'), await say('3')], [[], [], []]);
+    assert.match((await say('4'))[0], /summary of the older messages/);
+    assert.equal(seen.length, 5); // four answers and one summary
+    assert.match(seen[3][0].content, /User: 1\n\nAssistant: x/);
+    assert.match(seen[4][0].content, /They like tea\./);
+    assert.deepEqual(seen[4].map((m) => [m.role, m.content.slice(0, 1)]), [['system', 'S'], ['user', '3'], ['assistant', 'x'], ['user', '4']]);
+    assert.match((await say('cut'))[0], /cut off/);
+    assert.equal(seen.length, 6); // the saved summary is used again
+    assert.match(seen[5][0].content, /They like tea\./);
+    assert.equal((await (await call(admin, 'GET', `/api/chat?id=${chatId}`)).json()).messages.length, 10);
+  } finally {
+    await call(admin, 'POST', '/api/settings', { context: 16384 });
     ollama.close();
     ollama.closeAllConnections();
   }

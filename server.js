@@ -8,12 +8,13 @@ import { pipeline } from 'node:stream/promises';
 import { apiKeyUser, changePassword, createApiKey, endSession, rename, resetPassword, sessionUser, signIn, signUp, startSession } from './lib/auth.js';
 import { chromeStatus, closeChrome, useChrome } from './lib/chrome.js';
 import { acceptComputer, addComputer, addComputerAs, createCode, dropCode, forgetAccount, forward, listComputers, removeComputer } from './lib/computers.js';
+import { guess, split, summaryRequest } from './lib/compact.js';
 import { DATA, all, get, run, saveSetting, setting } from './lib/db.js';
 import { engine } from './lib/engine.js';
 import { UserError } from './lib/errors.js';
 import { checkLink, linkOf, linkStatus, linkTo, linkedUser, startLink, unlink, viaLink } from './lib/link.js';
-import { addModel, isOllama, listModels, modelFile, pauseModel, removeModel, resumeModel, search, streams, variantsOf } from './lib/models.js';
-import { askOllama, canSee, importOllama, proxyOllama } from './lib/ollama.js';
+import { addModel, isOllama, listModels, modelFile, pauseModel, projectorFile, removeModel, resumeModel, runsFromDisk, search, seesPictures, streams, variantsOf } from './lib/models.js';
+import { askOllama, canSee, emptyOllama, importOllama, proxyOllama } from './lib/ollama.js';
 import { cleanParams, thinkingOptions } from './lib/params.js';
 import { phoneOff, phoneOn, phoneStatus } from './lib/phone.js';
 import { MAX_BYTES, localLanguage, speech } from './lib/speech.js';
@@ -71,7 +72,7 @@ async function* llamaParts(body) {
       calls[index].name += f?.name ?? '';
       calls[index].args += f?.arguments ?? '';
     }
-    yield { text: choices?.[0]?.delta?.content, reasoning: choices?.[0]?.delta?.reasoning_content, tokens: timings?.predicted_n ?? usage?.completion_tokens };
+    yield { text: choices?.[0]?.delta?.content, reasoning: choices?.[0]?.delta?.reasoning_content, cut: choices?.[0]?.finish_reason === 'length', tokens: timings?.predicted_n ?? usage?.completion_tokens };
   }
   const values = (json) => { try { return JSON.parse(json || '{}'); } catch { return null; } };
   if (calls.length) yield { calls: calls.filter(Boolean).map(({ id, name, args }) => ({ id, name, args: values(args) })) };
@@ -80,7 +81,8 @@ async function* llamaParts(body) {
 // Sends a request to the model, loading it first. The caller must call release().
 // `build` makes the body once it is known what the model can do.
 async function ask(path, model, build, signal) {
-  const { url, key, caps, release } = await engine.acquire(model, modelFile(model));
+  if (engine.loaded !== model && engine.loading !== model) await emptyOllama();
+  const { url, key, caps, release } = await engine.acquire(model, modelFile(model), projectorFile(model));
   try {
     const answer = await fetch(url + path, {
       method: 'POST',
@@ -111,6 +113,31 @@ const ownChat = (id, user) => {
 
 const conversation = (id) => all('SELECT role, content, reasoning, images FROM messages WHERE chat_id = ? ORDER BY id', id).map((m) => ({ ...m, images: JSON.parse(m.images) }));
 
+// Pictures the way llama-server wants them. Ollama takes them as they are stored.
+const withPictures = ({ images, ...m }) => (images ? { ...m, content: [
+  ...images.map((i) => ({ type: 'image_url', image_url: { url: `data:image/${i.startsWith('/9j/') ? 'jpeg' : 'png'};base64,${i}` } })),
+  ...(m.content ? [{ type: 'text', text: m.content }] : []),
+] } : m);
+
+const complete = (model, messages, { tools, ...options }, signal) => {
+  if (isOllama(model)) return askOllama(model, messages, { ...options, ...(tools && { tools }) }, signal);
+  const { thinking, ...sampling } = options;
+  return ask('/v1/chat/completions', model,
+    (caps) => ({ model, stream: true, stream_options: { include_usage: true }, messages: messages.map(withPictures), ...(tools && { tools }), ...sampling, ...thinkingOptions(thinking, caps) }), signal);
+};
+
+async function summarize(model, before, old, signal) {
+  const { answer, release, parts } = await complete(model, summaryRequest(before, old, setting('context')), { thinking: 'off', max_tokens: 1000 }, signal);
+  try {
+    if (!answer.ok) return '';
+    let text = '';
+    for await (const part of parts(answer.body)) text += part.text ?? '';
+    return text.trim();
+  } finally {
+    release();
+  }
+}
+
 async function chat(req, res, user) {
   const { chatId, model, content, images = [], params: sent } = await readJson(req, 12 << 20);
   const params = cleanParams(sent);
@@ -119,25 +146,35 @@ async function chat(req, res, user) {
   if (typeof content !== 'string' || (!content.trim() && !images.length)) throw new UserError(400, 'Write a message first.');
   if (content.length > 1 << 20) throw new UserError(413, 'That message is too long.');
   if (typeof model !== 'string') throw new UserError(400, 'Choose a model first.');
-  let id = chatId && ownChat(chatId, user).id;
-  const earlier = id ? conversation(id) : [];
-  // shortcut: only Ollama models get pictures; give llama-server its --mmproj file when people want it for models from Hugging Face.
-  const sees = (images.length || earlier.some((m) => m.images.length)) && isOllama(model) && await canSee(model);
-  if (images.length && !sees) throw new UserError(400, 'This model cannot see pictures. Choose an Ollama model that can, or remove the picture.');
-  const history = [...earlier, { role: 'user', content, images }].map((m) => ({ role: m.role, content: m.content, ...(sees && m.images.length && { images: m.images }) }));
+  const existing = chatId && ownChat(chatId, user);
+  let id = existing?.id;
+  const earlier = id ? all('SELECT id, role, content, images FROM messages WHERE chat_id = ? AND id > ? ORDER BY id', id, existing.summary_to).map((m) => ({ ...m, images: JSON.parse(m.images) })) : [];
   const signal = abortOnClose(res);
   const { system: own, tools: wanted, chrome, ...options } = params;
   // Tools reach the whole computer, so they are for admins, and never over the public address or a shared link.
   if (wanted && !mayUseTools(req, user)) throw new UserError(403, 'Computer tools only work for the admin, on this computer or over your own Tailscale network. Turn them off to chat here.');
-  const gather = async () => ({ ...(wanted && await loadTools(isOllama(model))), ...(chrome && chromeTools()) });
+  const ollama = isOllama(model);
+  const sees = ollama ? (images.length || earlier.some((m) => m.images.length)) && await canSee(model) : await seesPictures(model);
+  if (images.length && !sees) throw new UserError(400, 'This model cannot see pictures. Choose one that can, or remove the picture.');
+  const history = [...earlier, { role: 'user', content, images }].map((m) => ({ id: m.id, role: m.role, content: m.content, ...(sees && m.images.length && { images: m.images }) }));
+  const gather = async () => ({ ...(wanted && await loadTools(ollama || sees)), ...(chrome && chromeTools()) });
   let tools = (wanted || chrome) && await gather();
   const system = [own, wanted && HINT, wanted && remembered(user.id), chrome && CHROME_HINT].filter(Boolean).join('\n\n');
-  const { thinking, ...sampling } = options;
-  const messages = [...(system ? [{ role: 'system', content: system }] : []), ...history];
-  const request = () => (isOllama(model)
-    ? askOllama(model, messages, { ...options, ...(tools && { tools: describe(tools) }) }, signal)
-    : ask('/v1/chat/completions', model,
-      (caps) => ({ model, stream: true, stream_options: { include_usage: true }, messages, ...(tools && { tools: describe(tools) }), ...sampling, ...thinkingOptions(thinking, caps) }), signal));
+  // The rest of the context is for thinking and the answer.
+  const room = setting('context') * 0.7 - guess({ content: system + (existing?.summary ?? '') + (tools ? JSON.stringify(describe(tools)) : '') });
+  const { old, recent } = split(history, Math.max(room, setting('context') * 0.2));
+  let summary = existing?.summary ?? '';
+  let note;
+  if (old.length) {
+    // A model that runs from the disk would need many minutes to write a summary.
+    const fresh = !ollama && await runsFromDisk(model) ? '' : await summarize(model, summary, old, signal);
+    if (fresh) run('UPDATE chats SET summary = ?, summary_to = ? WHERE id = ?', summary = fresh, old.at(-1).id, id);
+    note = fresh ? 'This chat was getting long, so the model now works from a summary of the older messages. You can still read all of them here.'
+      : 'This chat is longer than the model can read, so it did not see the oldest messages.';
+  }
+  const intro = [system, summary && `Summary of the earlier part of this chat:\n${summary}`].filter(Boolean).join('\n\n');
+  const messages = [...(intro ? [{ role: 'system', content: intro }] : []), ...recent.map(({ id: _, ...m }) => m)];
+  const request = () => complete(model, messages, { ...options, ...(tools && { tools: describe(tools) }) }, signal);
   let { answer, release, parts } = await request();
   try {
     if (!answer.ok) {
@@ -161,6 +198,7 @@ async function chat(req, res, user) {
     let pieces = 0; // about one per token, for answers that are stopped before the real count arrives
     try {
       const tell = (part) => res.write(`${JSON.stringify(part)}\n`);
+      if (note) tell({ note });
       const pages = []; // tool messages that hold a web page
       for (let round = 1; ; round++) {
         const calls = [];
@@ -169,6 +207,7 @@ async function chat(req, res, user) {
         for await (const part of parts(answer.body)) {
           if (part.tokens) exact = before + part.tokens;
           if (part.calls) calls.push(...part.calls);
+          if (part.cut) tell({ note: 'The answer was cut off because it reached the length limit. Set Thinking to Off or Low, or raise Max tokens or the context length in Settings.' });
           if (!part.text && !part.reasoning) continue;
           said += part.text ?? '';
           text += part.text ?? '';
@@ -183,7 +222,6 @@ async function chat(req, res, user) {
           break;
         }
         release(); // the model is free while a person decides
-        const ollama = isOllama(model);
         messages.push({ role: 'assistant', content: said, tool_calls: calls.map(({ id: callId, name, args }) => (ollama
           ? { function: { name, arguments: args } }
           : { id: callId, type: 'function', function: { name, arguments: JSON.stringify(args ?? {}) } })) });
@@ -201,7 +239,7 @@ async function chat(req, res, user) {
           tell({ reasoning: log });
           messages.push({ role: 'tool', content: result.text, ...(ollama ? { tool_name: call.name } : { tool_call_id: call.id }) });
           if (step) pages.push(messages.at(-1));
-          if (result.image && ollama) pictures.push(result.image);
+          if (result.image && (ollama || sees)) pictures.push(result.image);
         }
         // Whole web pages fill the context fast, so only the newest two stay.
         for (const m of pages.splice(0, pages.length - 2)) m.content = `${m.content.split('\n', 1)[0].slice(0, 200)}\n(What it showed then is left out.)`; // the first line says what was done

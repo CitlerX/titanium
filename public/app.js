@@ -675,6 +675,7 @@ async function sendMessage() {
       if (part.error) throw new Error(part.error);
       if (part.ask) { askTool(part.ask, reply.node); continue; }
       if (part.question) { askQuestion(part.question, reply.node); continue; }
+      if (part.note) { reply.node.append(el('p', { className: 'quiet' }, part.note)); continue; }
       if (part.plan) { showPlan(part.plan, reply.node); continue; }
       if (part.chrome) {
         const { name, args } = part.chrome;
