@@ -7,7 +7,11 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { backup } from 'node:sqlite';
 import { pipeline } from 'node:stream/promises';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { apiKeyUser, changePassword, createApiKey, endSession, rename, resetPassword, sessionUser, signIn, signUp, startSession } from './lib/auth.js';
+import { best, forgetTest, interrupted, personFirst, pick, results, samples, startTest, stopTest, testWhenFree, testing, unpick } from './lib/best.js';
+import { putCard, sendShown } from './lib/cards.js';
+import { findChats } from './lib/chats.js';
 import { chromeStatus, closeChrome, useChrome } from './lib/chrome.js';
 import { acceptComputer, addComputer, addComputerAs, createCode, dropCode, forgetAccount, forward, listComputers, removeComputer } from './lib/computers.js';
 import { guess, split, summaryRequest } from './lib/compact.js';
@@ -15,16 +19,24 @@ import { DATA, all, db, get, run, saveSetting, setting } from './lib/db.js';
 import { engine } from './lib/engine.js';
 import { UserError } from './lib/errors.js';
 import { hardware } from './lib/hardware.js';
-import { images as pictureMaker, videos as videoMaker } from './lib/images.js';
+import { HELPER_HINT } from './lib/helpers.js';
+import { makers } from './lib/images.js';
 import { checkLink, linkOf, linkStatus, linkTo, linkedUser, startLink, unlink, viaLink } from './lib/link.js';
+import { listLibrary, sendMade, startLibrary } from './lib/library.js';
+import { addConnectors, listConnectors, removeConnector, turnConnector } from './lib/mcp.js';
 import { addModel, isOllama, listModels, modelFile, pauseModel, projectorFile, removeModel, resumeModel, runsFromDisk, search, seesPictures, streams, variantsOf } from './lib/models.js';
-import { askOllama, canSee, emptyOllama, importOllama, loadedInOllama, preloadOllama, proxyOllama } from './lib/ollama.js';
+import { askOllama, canSee, canUseTools, emptyOllama, importOllama, loadedInOllama, preloadOllama, proxyOllama } from './lib/ollama.js';
 import { patientFetch } from './lib/patient.js';
 import { cleanParams, thinkingOptions } from './lib/params.js';
 import { phoneOff, phoneOn, phoneStatus } from './lib/phone.js';
+import { isOn, listPlugins, turnPlugin } from './lib/plugins.js';
+import { deleteProject, listProjects, ownProject, readProject, saveProject } from './lib/projects.js';
+import { deleteSkill, listSkills, saveSkill, skillHint } from './lib/skills.js';
 import { MAX_BYTES, localLanguage, speech } from './lib/speech.js';
+import { deleteTask, listTasks, pauseTask, runNow, startTasks, stopAllTasks, stopTasks } from './lib/schedule.js';
 import { stopOlder } from './lib/takeover.js';
-import { CHROME_HINT, HINT, chromeTools, describe, forget, loadTools, memories, remembered, reply, useTool } from './lib/tools.js';
+import { ALONE_HINT, CHROME_HINT, askUser, chromeTools, describe, forHelpers, forget, hint, loadTools, memories, moreTools, remembered, reply, today, toolSearch, unattended, useTool } from './lib/tools.js';
+import { PAGE_RULES } from './public/cards.js';
 import { lines } from './public/lines.js';
 
 const PORT = Number(process.env.PORT ?? 3000);
@@ -32,6 +44,13 @@ const STATIC = {
   '/': ['index.html', 'text/html'],
   '/style.css': ['style.css', 'text/css'],
   '/app.js': ['app.js', 'text/javascript'],
+  '/cards.js': ['cards.js', 'text/javascript'],
+  '/page.html': ['page.html', 'text/html'],
+  '/best.js': ['best.js', 'text/javascript'],
+  '/find.js': ['find.js', 'text/javascript'],
+  '/projects.js': ['projects.js', 'text/javascript'],
+  '/library.js': ['library.js', 'text/javascript'],
+  '/plugins.js': ['plugins.js', 'text/javascript'],
   '/glass.js': ['glass.js', 'text/javascript'],
   '/markdown.js': ['markdown.js', 'text/javascript'],
   '/settings.js': ['settings.js', 'text/javascript'],
@@ -119,13 +138,14 @@ function abortOnClose(res) {
 
 const mayUseTools = (req, user) => user.role === 'admin' && !req.open && !viaLink(req);
 
+
 const ownChat = (id, user) => {
   const chat = get('SELECT * FROM chats WHERE id = ? AND user_id = ?', Number(id) || 0, user.id);
   if (!chat) throw new UserError(404, 'That chat does not exist.');
   return chat;
 };
 
-const conversation = (id) => all('SELECT role, content, reasoning, images FROM messages WHERE chat_id = ? ORDER BY id', id).map((m) => ({ ...m, images: JSON.parse(m.images) }));
+const conversation = (id) => all('SELECT role, content, reasoning, images, cards FROM messages WHERE chat_id = ? ORDER BY id', id).map((m) => ({ ...m, images: JSON.parse(m.images), cards: JSON.parse(m.cards) }));
 
 // Pictures the way llama-server wants them. Ollama takes them as they are stored.
 const withPictures = ({ images, ...m }) => (images ? { ...m, content: [
@@ -133,11 +153,12 @@ const withPictures = ({ images, ...m }) => (images ? { ...m, content: [
   ...(m.content ? [{ type: 'text', text: m.content }] : []),
 ] } : m);
 
-const complete = (model, messages, { tools, ...options }, signal) => {
+// `ifAble`: the tools are only a help here, so a model that cannot use tools goes without.
+const complete = (model, messages, { tools, ifAble, ...options }, signal) => {
   if (isOllama(model)) return askOllama(model, messages, { ...options, ...(tools && { tools }) }, signal);
   const { thinking, ...sampling } = options;
   return ask('/v1/chat/completions', model,
-    (caps) => ({ model, stream: true, stream_options: { include_usage: true }, messages: messages.map(withPictures), ...(tools && { tools }), ...sampling, ...thinkingOptions(thinking, caps) }), signal);
+    (caps) => ({ model, stream: true, stream_options: { include_usage: true }, messages: messages.map(withPictures), ...(tools && (!ifAble || caps.supports_tools) && { tools }), ...sampling, ...thinkingOptions(thinking, caps) }), signal);
 };
 
 async function summarize(model, before, old, signal) {
@@ -161,12 +182,13 @@ const joinTurns = (list, m) => {
 };
 
 // Saves what the person wrote, in a new chat if there is none yet, and gives the chat's id.
-function saveQuestion(id, user, model, params, content, images) {
+function saveQuestion(id, user, model, params, content, images, project = null) {
   if (id) run('UPDATE chats SET updated = ?, model = ?, params = ?, archived = 0 WHERE id = ?', Date.now(), model, JSON.stringify(params), id);
   else {
     id = Date.now() * 1000 + randomInt(1000); // never used again after a delete, so a late answer cannot land in someone else's chat
-    run('INSERT INTO chats (id, user_id, title, model, updated, params) VALUES (?, ?, ?, ?, ?, ?)',
-      id, user.id, content.trim().replace(/\s+/g, ' ').slice(0, 80) || 'Picture', model, Date.now(), JSON.stringify(params));
+    // The project may have been deleted while the model was loading.
+    run('INSERT INTO chats (id, user_id, title, model, updated, params, project_id) VALUES (?, ?, ?, ?, ?, ?, (SELECT id FROM projects WHERE id = ?))',
+      id, user.id, content.trim().replace(/\s+/g, ' ').slice(0, 80) || 'Picture', model, Date.now(), JSON.stringify(params), project);
   }
   run(`INSERT INTO messages (chat_id, role, content, images) VALUES (?, 'user', ?, ?)`, id, content, JSON.stringify(images));
   return id;
@@ -180,8 +202,8 @@ async function refusal(answer) {
 }
 
 // Results of tools fill what the model can read. The oldest give way first, then the end of the newest.
-function shorten(messages, tools) {
-  const most = setting('context') * 0.75 - guess({ content: JSON.stringify(describe(tools)) });
+function shorten(messages, described, room) {
+  const most = room * 0.75 - guess({ content: JSON.stringify(described) });
   const over = () => messages.reduce((sum, m) => sum + guess(m), 0) - most;
   const results = messages.filter((m) => m.role === 'tool' && m.content.length > 300);
   for (const m of results.slice(0, -1)) if (over() > 0) m.content = `${m.content.slice(0, 200)}\n(The rest is left out. Read it again if you need it.)`;
@@ -192,16 +214,16 @@ function shorten(messages, tools) {
 // A model that cannot summarize would make every message in a long chat wait for a new try.
 const failedSummaries = new Map(); // chat -> how many messages it had
 
-const makerState = ({ status, done, total, error, id, steps }) => ({ status, done, total, error, id, steps });
+const makerState = ({ id, name, what, about, needs, licence, status, done, total, error, steps }) => ({ id, name, what, about, needs, licence, status, done, total, error, steps });
 
 // A picture or a video. Both are kept with the message as base64.
 // shortcut: a chat with many videos opens slowly, because it is sent in one piece; keep them in files when that bites.
-async function draw(maker, res, user, { id, params, content, shape }) {
-  if (maker.status !== 'ready') throw new UserError(409, `The ${maker.what} maker is not installed yet. The admin can install it on the Models page.`);
+async function draw(maker, res, user, { id, project, params, content, shape }) {
+  if (maker.status !== 'ready') throw new UserError(409, `${maker.name} is not installed. The admin can download it on the page Best for this computer.`);
   if (!Object.hasOwn(maker.shapes, shape)) throw new UserError(400, 'Choose a shape from the list.');
   if (content.length > 4000) throw new UserError(413, `Describe the ${maker.what} in at most 4000 characters.`);
   const signal = abortOnClose(res);
-  id = saveQuestion(id, user, maker.id, params, content, []);
+  id = saveQuestion(id, user, maker.id, params, content, [], project);
   res.writeHead(200, { 'content-type': 'application/x-ndjson', 'x-chat-id': id });
   const tell = (part) => res.write(`${JSON.stringify(part)}\n`);
   tell({ step: 0 });
@@ -221,8 +243,121 @@ async function draw(maker, res, user, { id, params, content, shape }) {
   res.end();
 }
 
+// One answer as it is written: `text` and `reasoning` are all of it, `last` is the text after the last tool.
+const blank = () => ({ cards: [], text: '', reasoning: '', last: '', exact: 0, pieces: 0 }); // pieces: about one per token, for answers that are stopped before the real count arrives
+
+// The chat may have been deleted while the model was writing.
+function saveAnswer(id, model, { text, reasoning, exact, pieces, cards }) {
+  if ((text || reasoning) && get('SELECT 1 FROM chats WHERE id = ?', id)) {
+    run(`INSERT INTO messages (chat_id, role, content, reasoning, model, tokens, cards) VALUES (?, 'assistant', ?, ?, ?, ?, ?)`,
+      id, text, reasoning, model, exact || pieces, JSON.stringify(cards));
+  }
+}
+
+// The model writes, uses tools and reads what they gave, until it is done. `out` fills on the way, so what was written before a stop can be kept.
+// `gather` gives the tools again after each round. `started` is called when the model has accepted the question, `before` ahead of every request.
+// `room` is how many tokens the conversation may fill, and `alone` means that nobody can answer questions.
+async function converse({ model, messages, options, params, tools, gather, sees, userId, chatId, signal, tell: send, out, started, before, alone, ifAble, rounds = 40, room = setting('context') }) {
+  const ollama = isOllama(model);
+  const tell = (part) => {
+    if (part.card) putCard(out.cards, part.card);
+    send(part);
+  };
+  const opened = new Set(); // extra tools the model has asked for
+  const request = async () => {
+    await before?.();
+    return complete(model, messages, { ...options, ...(tools && { tools: describe(tools, opened), ifAble }) }, signal);
+  };
+  const help = (job, stop, share) => helper(job, stop, share, { model, options, sees, userId, before });
+  let { answer, release, parts } = await request();
+  try {
+    if (!answer.ok) throw await refusal(answer);
+    started?.();
+    const pages = []; // tool messages that hold a web page
+    for (let round = 1; ; round++) {
+      const calls = [];
+      const earlier = out.exact;
+      out.last = '';
+      for await (const part of parts(answer.body)) {
+        if (part.tokens) out.exact = earlier + part.tokens;
+        if (part.calls) calls.push(...part.calls);
+        if (part.cut) tell({ note: 'The answer was cut off because it reached the length limit. Set Thinking to Off or Low, or raise Longest answer or the context length in Settings.' });
+        if (!part.text && !part.reasoning) continue;
+        out.last += part.text ?? '';
+        out.text += part.text ?? '';
+        out.reasoning += part.reasoning ?? '';
+        out.pieces++;
+        tell({ text: part.text, reasoning: part.reasoning });
+      }
+      if (!tools || !calls.length) break;
+      if (round > rounds) { // a model can go in circles
+        const text = `\n\nStopped after ${rounds} steps.`;
+        out.last += text;
+        out.text += text;
+        tell({ text });
+        break;
+      }
+      release(); // the model is free while a person decides or helpers use it
+      messages.push({ role: 'assistant', content: out.last, tool_calls: calls.map(({ id: callId, name, args }) => (ollama
+        ? { function: { name, arguments: args } }
+        : { id: callId, type: 'function', function: { name, arguments: JSON.stringify(args ?? {}) } })) });
+      const pictures = [];
+      let steps = 0;
+      for (const call of calls) {
+        // Numbers on a page or a screen are only right until the next step.
+        const step = call.name.startsWith('chrome_') || (Object.hasOwn(tools, call.name) && tools[call.name].step);
+        const result = step && steps++
+          ? { text: 'Not done. Take one step at a time, and use the numbers from the newest list.' }
+          : await useTool(tools, call, { userId, chatId, signal, tell, model, params, opened, alone, help });
+        signal.throwIfAborted();
+        const log = `\n\n**${call.name}** ${JSON.stringify(call.args).slice(0, 300)}: ${result.text.slice(0, 300)}\n\n`;
+        out.reasoning += log;
+        tell({ reasoning: log });
+        if (result.said) {
+          out.text += result.said;
+          tell({ text: result.said });
+        }
+        messages.push({ role: 'tool', content: result.text, ...(ollama ? { tool_name: call.name } : { tool_call_id: call.id }) });
+        if (step) pages.push(messages.at(-1));
+        if (result.image && sees) pictures.push(result.image);
+      }
+      // Whole web pages fill the context fast, so only the newest two stay.
+      for (const m of pages.splice(0, pages.length - 2)) m.content = `${m.content.split('\n', 1)[0].slice(0, 200)}\n(What it showed then is left out.)`; // the first line says what was done
+      const newest = messages.at(-1);
+      if (pictures.length) {
+        for (const m of messages) delete m.images; // only the newest picture matters, and each one fills the context
+        messages.push({ role: 'user', content: 'Here is the picture.', images: pictures.slice(-1) });
+      }
+      if (out.last) {
+        out.text += '\n\n';
+        tell({ text: '\n\n' });
+      }
+      tools = await gather(); // it may just have made one
+      shorten(messages, describe(tools, opened), room);
+      if (round === rounds) newest.content += '\n(This was your last step. Write your answer now, without tools.)';
+      ({ answer, release, parts } = await request());
+      if (!answer.ok) throw await refusal(answer);
+    }
+  } finally {
+    release();
+  }
+}
+
+// A second conversation for one job of the first. It can only read, and only its last words come back.
+// The first one has let go of the model, so helpers wait for it like everyone else.
+async function helper(job, signal, share, { model, options, sees, userId, before }) {
+  const gather = async () => forHelpers(await loadTools(sees));
+  const tools = await gather();
+  const messages = [{ role: 'system', content: [HELPER_HINT, moreTools(tools)].filter(Boolean).join('\n\n') }, { role: 'user', content: job }];
+  const out = blank();
+  await converse({ model, messages, tools, gather, sees, userId, signal, tell() {}, out, before, alone: true, rounds: 12,
+    // What it reads and what it writes must both fit in its share.
+    options: { ...options, max_tokens: Math.min(options.max_tokens ?? Infinity, Math.floor(share * 0.4)) }, room: share * 0.8 });
+  return out.last.trim();
+}
+
 async function chat(req, res, user) {
-  const { chatId, model, content, images = [], shape = 'square', params: sent } = await readJson(req, 12 << 20);
+  const { chatId, model, content, images = [], shape = 'square', project: asked, params: sent } = await readJson(req, 12 << 20);
   const params = cleanParams(sent);
   // The page sends JPEG that it has already made smaller.
   if (!Array.isArray(images) || images.length > 4 || !images.every((i) => typeof i === 'string' && /^\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(i))) throw new UserError(400, 'Add at most 4 JPEG pictures.');
@@ -230,31 +365,38 @@ async function chat(req, res, user) {
   if (content.length > 1 << 20) throw new UserError(413, 'That message is too long.');
   if (typeof model !== 'string') throw new UserError(400, 'Choose a model first.');
   const existing = chatId && ownChat(chatId, user);
+  const wantedProject = existing ? existing.project_id : asked;
+  const project = wantedProject ? ownProject(wantedProject, user.id) : null;
   // A shared link's owner must not leave instructions behind that apply when this chat goes on at home, where tools may be on.
   const kept = viaLink(req) ? { ...params, system: JSON.parse(existing?.params ?? '{}').system } : params;
   let id = existing?.id;
-  const maker = [pictureMaker, videoMaker].find((m) => m.id === model);
+  personFirst();
+  const maker = makers.find((m) => m.id === model);
   if (maker) {
     if (images.length) throw new UserError(400, `The ${maker.what} maker works from words only. Remove the picture.`);
-    return draw(maker, res, user, { id, params: kept, content, shape });
+    return draw(maker, res, user, { id, project: project?.id, params: kept, content, shape });
   }
   const earlier = id ? all('SELECT id, role, content, images FROM messages WHERE chat_id = ? AND id > ? ORDER BY id', id, existing.summary_to).map((m) => ({ ...m, images: JSON.parse(m.images) })) : [];
   const signal = abortOnClose(res);
-  const { system: own, tools: wanted, chrome, ...options } = params;
+  const { system: own, tools: wanted, chrome: picked, ...options } = params;
+  const chrome = picked && isOn('chrome');
   // Tools reach the whole computer, so they are for admins, and never over the public address or a shared link.
   if (wanted && !mayUseTools(req, user)) throw new UserError(403, 'Computer tools only work for the admin, on this computer or over your own Tailscale network. Turn them off to chat here.');
   const ollama = isOllama(model);
   const sees = ollama ? (images.length || earlier.some((m) => m.images.length)) && await canSee(model) : await seesPictures(model);
   if (images.length && !sees) throw new UserError(400, 'This model cannot see pictures. Choose one that can, or remove the picture.');
   const history = [...earlier, { role: 'user', content, images }].map((m) => ({ id: m.id, role: m.role, content: m.content, ...(sees && m.role === 'user' && m.images.length && { images: m.images }) }));
-  const gather = async () => ({ ...(wanted && await loadTools(ollama || sees)), ...(chrome && chromeTools()) });
-  let tools = (wanted || chrome) && await gather();
-  const system = [own, wanted && HINT, wanted && remembered(user.id), chrome && CHROME_HINT].filter(Boolean).join('\n\n');
+  // Reading about one more tool takes long for a model that runs from the disk.
+  const asks = !wanted && isOn('questions') && (ollama ? await canUseTools(model) : !await runsFromDisk(model)); // the computer tools have it too
+  const eyes = sees || (ollama && chrome && await canSee(model).catch(() => false)); // `sees` is only looked up for a chat with pictures
+  const gather = async () => ({ ...(asks && { ask_user: askUser }), ...(wanted && await loadTools(ollama || sees)), ...(chrome && { find_tools: toolSearch, ...chromeTools(eyes) }) });
+  const tools = (asks || wanted || chrome) && await gather();
+  const system = [project?.instructions, own, (wanted || chrome) && today(), wanted && hint(tools), (wanted || chrome) && moreTools(tools), wanted && await skillHint(), wanted && remembered(user.id), chrome && CHROME_HINT].filter(Boolean).join('\n\n');
   // The rest of the context is for thinking and the answer.
   const room = setting('context') * 0.7 - guess({ content: system + (existing?.summary ?? '') + (tools ? JSON.stringify(describe(tools)) : '') });
   const { old, recent } = split(history, Math.max(room, setting('context') * 0.2));
   let summary = existing?.summary ?? '';
-  let note;
+  let note = picked && !chrome ? 'The model could not use Chrome, because it is turned off under Plugins on this computer.' : undefined;
   if (old.length && history.length < (failedSummaries.get(id) ?? -10) + 10) note = 'This chat is longer than the model can read, so it did not see the oldest messages.';
   else if (old.length) {
     // A model that runs from the disk would need many minutes to write a summary.
@@ -267,96 +409,66 @@ async function chat(req, res, user) {
   if (guess(history.at(-1)) > setting('context')) note = 'This message is probably longer than the model can read. Send it in smaller parts, or raise the context length in Settings.';
   const intro = [system, summary && `Summary of the earlier part of this chat:\n${summary}`].filter(Boolean).join('\n\n');
   const messages = [...(intro ? [{ role: 'system', content: intro }] : []), ...recent.map(({ id: _, ...m }) => m)].reduce(joinTurns, []);
-  const request = () => complete(model, messages, { ...options, ...(tools && { tools: describe(tools) }) }, signal);
-  let { answer, release, parts } = await request();
+  const out = blank();
+  const tell = (part) => res.write(`${JSON.stringify(part)}\n`);
   try {
-    if (!answer.ok) {
-      throw await refusal(answer);
-    }
-    // Saved only once the model accepts it, so a failed attempt leaves no half chat behind.
-    if (id && !get('SELECT 1 FROM chats WHERE id = ?', id)) id = undefined; // deleted while the model was loading
-    id = saveQuestion(id, user, model, kept, content, images);
-    res.writeHead(200, { 'content-type': 'application/x-ndjson', 'x-chat-id': id });
-    res.flushHeaders();
-    let text = '';
-    let reasoning = '';
-    let exact = 0;
-    let pieces = 0; // about one per token, for answers that are stopped before the real count arrives
-    try {
-      const tell = (part) => res.write(`${JSON.stringify(part)}\n`);
+    await converse({ model, messages, options, ifAble: !wanted && !chrome, params: kept, chatId: id, tools, gather, sees: ollama || sees, userId: user.id, signal, tell, out, started() {
+      // Saved only once the model accepts it, so a failed attempt leaves no half chat behind.
+      if (id && !get('SELECT 1 FROM chats WHERE id = ?', id)) id = undefined; // deleted while the model was loading
+      id = saveQuestion(id, user, model, kept, content, images, project?.id);
+      res.writeHead(200, { 'content-type': 'application/x-ndjson', 'x-chat-id': id });
+      res.flushHeaders();
       if (note) tell({ note });
-      const pages = []; // tool messages that hold a web page
-      for (let round = 1; ; round++) {
-        const calls = [];
-        const before = exact;
-        let said = '';
-        for await (const part of parts(answer.body)) {
-          if (part.tokens) exact = before + part.tokens;
-          if (part.calls) calls.push(...part.calls);
-          if (part.cut) tell({ note: 'The answer was cut off because it reached the length limit. Set Thinking to Off or Low, or raise Longest answer or the context length in Settings.' });
-          if (!part.text && !part.reasoning) continue;
-          said += part.text ?? '';
-          text += part.text ?? '';
-          reasoning += part.reasoning ?? '';
-          pieces++;
-          tell({ text: part.text, reasoning: part.reasoning });
-        }
-        if (!tools || !calls.length) break;
-        if (round > 40) { // a model can go in circles
-          text += '\n\nStopped after 40 steps.';
-          tell({ text: '\n\nStopped after 40 steps.' });
-          break;
-        }
-        release(); // the model is free while a person decides
-        messages.push({ role: 'assistant', content: said, tool_calls: calls.map(({ id: callId, name, args }) => (ollama
-          ? { function: { name, arguments: args } }
-          : { id: callId, type: 'function', function: { name, arguments: JSON.stringify(args ?? {}) } })) });
-        const pictures = [];
-        let steps = 0;
-        for (const call of calls) {
-          // Numbers on a page or a screen are only right until the next step.
-          const step = call.name.startsWith('chrome_') || (Object.hasOwn(tools, call.name) && tools[call.name].step);
-          const result = step && steps++
-            ? { text: 'Not done. Take one step at a time, and use the numbers from the newest list.' }
-            : await useTool(tools, call, { userId: user.id, signal, tell });
-          signal.throwIfAborted();
-          const log = `\n\n**${call.name}** ${JSON.stringify(call.args).slice(0, 300)}: ${result.text.slice(0, 300)}\n\n`;
-          reasoning += log;
-          tell({ reasoning: log });
-          messages.push({ role: 'tool', content: result.text, ...(ollama ? { tool_name: call.name } : { tool_call_id: call.id }) });
-          if (step) pages.push(messages.at(-1));
-          if (result.image && (ollama || sees)) pictures.push(result.image);
-        }
-        // Whole web pages fill the context fast, so only the newest two stay.
-        for (const m of pages.splice(0, pages.length - 2)) m.content = `${m.content.split('\n', 1)[0].slice(0, 200)}\n(What it showed then is left out.)`; // the first line says what was done
-        if (pictures.length) {
-          for (const m of messages) delete m.images; // only the newest picture matters, and each one fills the context
-          messages.push({ role: 'user', content: 'Here is the picture.', images: pictures.slice(-1) });
-        }
-        if (said) {
-          text += '\n\n';
-          tell({ text: '\n\n' });
-        }
-        tools = await gather(); // it may just have made one
-        shorten(messages, tools);
-        ({ answer, release, parts } = await request());
-        if (!answer.ok) throw await refusal(answer);
-      }
-    } catch (e) {
-      if (!signal.aborted) {
-        console.error(e);
-        res.write(`${JSON.stringify({ error: e instanceof UserError ? e.message : 'The model stopped before it finished.' })}\n`);
-      }
+    } });
+  } catch (e) {
+    if (!res.headersSent) throw e;
+    if (!signal.aborted) {
+      console.error(e);
+      tell({ error: e instanceof UserError ? e.message : 'The model stopped before it finished.' });
     }
-    // The chat may have been deleted while the model was writing.
-    if ((text || reasoning) && get('SELECT 1 FROM chats WHERE id = ?', id)) {
-      run(`INSERT INTO messages (chat_id, role, content, reasoning, model, tokens) VALUES (?, 'assistant', ?, ?, ?, ?)`,
-        id, text, reasoning, model, exact || pieces);
-    }
-    res.end();
-  } finally {
-    release();
   }
+  saveAnswer(id, model, out);
+  res.end();
+}
+
+// Does the work of a scheduled task, in a new chat. `opened` hears the number of that chat.
+async function runTask(task, signal, opened) {
+  personFirst(); // no model is tried out in the meantime
+  const { system: own, tools: _, chrome: __, ...options } = JSON.parse(task.params);
+  const user = { id: task.user_id };
+  const id = saveQuestion(undefined, user, task.model, { ...JSON.parse(task.params), chrome: undefined }, task.job, []);
+  run('UPDATE chats SET title = ? WHERE id = ?', `${task.name}, ${new Date().toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`, id);
+  // A task that runs all day would fill the list, so its older answer goes to the archive, unless the person went on with it.
+  if (task.kind === 'every') run('UPDATE chats SET archived = 1 WHERE id = ? AND user_id = ? AND (SELECT count(*) FROM messages WHERE chat_id = chats.id) <= 2', task.chat_id, user.id);
+  opened(id);
+  const out = blank();
+  try {
+    const ollama = isOllama(task.model);
+    const sees = ollama ? await canSee(task.model) : await seesPictures(task.model);
+    const gather = async () => unattended(await loadTools(sees));
+    const tools = await gather();
+    const system = [own, today(), hint(tools), ALONE_HINT, moreTools(tools), await skillHint(), remembered(user.id)].filter(Boolean).join('\n\n');
+    const messages = [{ role: 'system', content: system }, { role: 'user', content: task.job }];
+    await converse({ model: task.model, messages, options, params: JSON.parse(task.params), tools, gather, sees, userId: user.id, signal, tell() {}, out, alone: true, before: () => nobodyAsks(signal) });
+  } catch (e) {
+    const why = signal.aborted ? signal.reason : e;
+    if (!signal.aborted && !(e instanceof UserError)) console.error(e);
+    out.text += `\n\n${why instanceof UserError ? why.message : signal.aborted ? 'The task was stopped.' : 'The model stopped before it finished.'}`;
+  }
+  out.text = out.text.trim() || 'The model gave no answer.';
+  saveAnswer(id, task.model, out);
+}
+
+// Questions from people and programs that are being answered now. An answer lets go of its model while it uses tools, so engine.busy does not tell.
+let people = 0;
+const counted = (job) => async (...args) => {
+  people++;
+  try { return await job(...args); } finally { people--; }
+};
+const isQuiet = () => !people && !testing() && !engine.drawing && !engine.loading;
+// Another model must not take the place of the one a person is using, also not halfway through a task.
+async function nobodyAsks(signal) {
+  while (!isQuiet()) await sleep(500, null, { signal });
 }
 
 // The OpenAI-compatible API, for other programs.
@@ -371,6 +483,7 @@ async function openai(req, res, path) {
   if (req.method !== 'POST' || !['/v1/chat/completions', '/v1/completions'].includes(path)) throw new UserError(404, 'Unknown endpoint.');
   const signal = abortOnClose(res);
   const body = await readJson(req, 32 << 20);
+  personFirst();
   const { answer, release } = isOllama(body.model) ? await proxyOllama(path, body, signal) : await ask(path, body.model, () => body, signal);
   try {
     res.writeHead(answer.status, { 'content-type': answer.headers.get('content-type') ?? 'application/json' });
@@ -384,6 +497,11 @@ async function openai(req, res, path) {
 
 const needsAdmin = (user) => {
   if (user.role !== 'admin') throw new UserError(403, 'Only the admin can do that.');
+};
+// Connectors, skills and scheduled tasks reach the computer, so the same limits as for the tools themselves.
+const needsTools = (req, user) => {
+  needsAdmin(user);
+  if (!mayUseTools(req, user)) throw new UserError(403, 'This can only be used on this computer or over your own Tailscale network.');
 };
 // Some accounts only pass through here to reach their own computers.
 const mayUseHere = (user) => user.role === 'admin' || user.here === 1;
@@ -400,6 +518,7 @@ const SETTINGS = {
   keepMinutes: ['Choose a time from the list.', whole(0, 1440)],
   signups: ['Choose on or off.', whole(0, 1)],
   chrome: ['Choose on or off.', whole(0, 1)],
+  autoTest: ['Choose on or off.', whole(0, 1)],
   ollamaUrl: ['Enter an address such as http://127.0.0.1:11434.', (v) => (/^https?:$/.test(URL.parse(v)?.protocol) ? URL.parse(v).origin : null)],
 };
 
@@ -417,14 +536,20 @@ const usage = (where, ...args) => all(`
   FROM messages JOIN chats ON chats.id = chat_id JOIN users ON users.id = user_id
   WHERE messages.role = 'assistant' ${where} GROUP BY users.id, 2 ORDER BY tokens DESC, answers DESC`, ...args);
 
-// One text can hold about 500 MB. Many videos are more than that, so the oldest are left out.
+// One text can hold about 500 MB. Many videos and pages are more than that, so the oldest are left out.
 function showable(messages) {
   let room = 200e6;
   return messages.toReversed().map((m) => {
-    room -= m.images.reduce((sum, i) => sum + i.length, 0);
-    return room < 0 && m.images.length ? { ...m, images: [], content: `${m.content}\n\n(Not shown, because this chat holds too many pictures and videos. Settings, Data has a button that exports them.)` } : m;
+    room -= m.images.reduce((sum, i) => sum + i.length, 0) + m.cards.reduce((sum, c) => sum + (c.html?.length ?? 0), 0);
+    return room < 0 && (m.images.length || m.cards.length) ? { ...m, images: [], cards: [], content: `${m.content}\n\n(Not shown, because this chat holds too many pictures, videos and pages. Settings, Data has a button that exports them.)` } : m;
   }).reverse();
 }
+
+const makerOf = (query) => {
+  const maker = makers.find((m) => m.id === query.get('id'));
+  if (!maker) throw new UserError(404, 'That model does not exist.');
+  return maker;
+};
 
 const signedIn = {
   'GET /api/state': async (req, res, user) => send(res, 200, {
@@ -432,8 +557,11 @@ const signedIn = {
     settings: Object.fromEntries(Object.keys(SETTINGS).map((key) => [key, setting(key)])),
     engine: { status: engine.status, done: engine.done, total: engine.total, error: engine.error },
     speech: { status: speech.status, done: speech.done, total: speech.total, error: speech.error, language: localLanguage() },
-    images: makerState(pictureMaker),
-    videos: makerState(videoMaker),
+    makers: makers.map(makerState),
+    tests: results(),
+    best: best(),
+    testing: testing(),
+    interrupted: interrupted(),
     gpus: engine.gpus,
     memory: totalmem(),
     models: listModels(),
@@ -471,40 +599,79 @@ const signedIn = {
   'GET /api/chrome': (req, res, user) => { needsAdmin(user); send(res, 200, chromeStatus()); },
   'POST /api/chrome': async (req, res, user) => { needsAdmin(user); send(res, 200, await useChrome(await readJson(req))); },
   'POST /api/key': (req, res, user) => send(res, 200, { key: createApiKey(user.id) }),
-  'POST /api/chat': chat,
+  'POST /api/chat': counted(chat),
   // A choice about a tool, or what Chrome showed after a step.
   'POST /api/tool': async (req, res, user) => {
     const { id, choice, result } = await readJson(req);
     if (!reply(id, user.id, result ?? choice, mayUseTools(req, user))) throw new UserError(404, 'That question is no longer open.');
     send(res, 200, OK);
   },
-  'GET /api/chats': (req, res, user, query) => send(res, 200, all('SELECT id, title FROM chats WHERE user_id = ? AND archived = ? ORDER BY updated DESC', user.id, query.has('archived') ? 1 : 0)),
+  // A file that a tool showed in the chat.
+  'GET /api/shown': async (req, res, user, query) => {
+    if (!mayUseTools(req, user)) throw new UserError(403, 'Files are only shown to the admin, on this computer or over your own Tailscale network.');
+    await sendShown(req, res, user.id, query.get('id'));
+  },
+  'GET /api/chats': (req, res, user, query) => send(res, 200, all('SELECT id, title, project_id AS project FROM chats WHERE user_id = ? AND archived = ? ORDER BY updated DESC', user.id, query.has('archived') ? 1 : 0)),
+  'GET /api/chats/search': (req, res, user, query) => send(res, 200, findChats(query.get('q'), user.id)),
   'POST /api/chat/archive': async (req, res, user, query) => {
     run('UPDATE chats SET archived = ? WHERE id = ?', (await readJson(req)).archived ? 1 : 0, ownChat(query.get('id'), user).id);
     send(res, 200, OK);
   },
-  'GET /api/chat': (req, res, user, query) => {
-    const { id, title, model, params } = ownChat(query.get('id'), user);
-    send(res, 200, { id, title, model, params: JSON.parse(params), messages: showable(conversation(id)) });
+  'POST /api/chat/project': async (req, res, user, query) => {
+    const { project } = await readJson(req);
+    run('UPDATE chats SET project_id = ? WHERE id = ?', project === null ? null : ownProject(project, user.id).id, ownChat(query.get('id'), user).id);
+    send(res, 200, OK);
   },
+  'GET /api/chat': (req, res, user, query) => {
+    const { id, title, model, params, project_id: project } = ownChat(query.get('id'), user);
+    send(res, 200, { id, title, model, project, params: JSON.parse(params), messages: showable(conversation(id)) });
+  },
+  // What models made for this person, in all chats.
+  'GET /api/library': (req, res, user, query) => send(res, 200, listLibrary(user.id, query.get('kind') ?? '', query.get('before') ?? '')),
+  'GET /api/library/item': (req, res, user, query) => sendMade(req, res, user.id, query.get('id'), query.get('n')),
   'DELETE /api/chat': (req, res, user, query) => {
     run('DELETE FROM chats WHERE id = ?', ownChat(query.get('id'), user).id);
     send(res, 200, OK);
   },
+  // Making, changing and deleting are not open to a shared link, see lib/link.js: instructions left there would apply at home.
+  'GET /api/projects': (req, res, user) => send(res, 200, listProjects(user.id)),
+  'GET /api/project': (req, res, user, query) => send(res, 200, readProject(query.get('id'), user.id)),
+  'POST /api/projects': async (req, res, user) => send(res, 200, { id: saveProject(await readJson(req), user.id) }),
+  'DELETE /api/projects': (req, res, user, query) => { deleteProject(query.get('id'), user.id); send(res, 200, OK); },
   'GET /api/memories': (req, res, user) => send(res, 200, memories(user.id)),
   'DELETE /api/memories': (req, res, user, query) => { forget(user.id, query.get('id')); send(res, 200, OK); },
+  // Tasks use tools on this computer, so they are closed where tools are.
+  'GET /api/tasks': (req, res, user) => { needsTools(req, user); send(res, 200, listTasks(user.id)); },
+  'POST /api/tasks/run': (req, res, user, query) => { needsTools(req, user); runNow(query.get('id'), user.id); send(res, 202, OK); },
+  'POST /api/tasks/pause': async (req, res, user, query) => { needsTools(req, user); pauseTask(query.get('id'), user.id, (await readJson(req)).paused === true); send(res, 200, OK); },
+  'DELETE /api/tasks': (req, res, user, query) => { needsTools(req, user); deleteTask(query.get('id'), user.id); send(res, 200, OK); },
+  // Models follow what a skill says, so only those who may use tools can change one.
+  'GET /api/skills': async (req, res, user) => { needsTools(req, user); send(res, 200, await listSkills()); },
+  'POST /api/skills': async (req, res, user) => { needsTools(req, user); await saveSkill(await readJson(req)); send(res, 200, OK); },
+  'DELETE /api/skills': async (req, res, user, query) => { needsTools(req, user); await deleteSkill(query.get('name')); send(res, 200, OK); },
+  // Everyone may see what models can do here, but only those who may use tools can change it.
+  'GET /api/plugins': (req, res) => send(res, 200, listPlugins()),
+  'POST /api/plugins': async (req, res, user) => {
+    needsTools(req, user);
+    const { id, on } = await readJson(req);
+    turnPlugin(id, on);
+    if (!isOn('chrome')) closeChrome();
+    if (!isOn('tasks')) stopAllTasks();
+    send(res, 200, OK);
+  },
   'DELETE /api/chats': (req, res, user) => { run('DELETE FROM chats WHERE user_id = ?', user.id); send(res, 200, OK); },
   // Message by message, because all of it can be more than one text can hold.
   'GET /api/export': async (req, res, user) => {
-    const chats = all('SELECT id, title, model, updated, archived FROM chats WHERE user_id = ? ORDER BY id', user.id);
+    const projects = all('SELECT name AS project, instructions FROM projects WHERE user_id = ? ORDER BY id', user.id);
+    const chats = all('SELECT id, title, model, updated, archived, (SELECT name FROM projects WHERE id = project_id) AS project FROM chats WHERE user_id = ? ORDER BY id', user.id);
     res.writeHead(200, { 'content-type': 'application/json', 'content-disposition': 'attachment; filename="titanium-chats.json"' });
     await pipeline(Readable.from((function* () {
-      yield '[';
+      yield `[${projects.map((p) => `\n${JSON.stringify(p, null, 2)}`).join(',')}`;
       for (const [n, { id, updated, archived, ...chat }] of chats.entries()) {
-        yield `${n ? ',' : ''}\n${JSON.stringify({ ...chat, archived: !!archived, updated: new Date(updated).toISOString() }, null, 2).slice(0, -2)},\n  "messages": [`;
+        yield `${n || projects.length ? ',' : ''}\n${JSON.stringify({ ...chat, archived: !!archived, updated: new Date(updated).toISOString() }, null, 2).slice(0, -2)},\n  "messages": [`;
         for (const [k, m] of all('SELECT id FROM messages WHERE chat_id = ? ORDER BY id', id).entries()) {
-          const row = get('SELECT role, content, reasoning, images FROM messages WHERE id = ?', m.id);
-          if (row) yield `${k ? ',' : ''}\n    ${JSON.stringify({ ...row, images: JSON.parse(row.images) })}`;
+          const row = get('SELECT role, content, reasoning, images, cards FROM messages WHERE id = ?', m.id);
+          if (row) yield `${k ? ',' : ''}\n    ${JSON.stringify({ ...row, images: JSON.parse(row.images), cards: JSON.parse(row.cards) })}`;
         }
         yield '\n  ]\n}';
       }
@@ -544,6 +711,7 @@ const signedIn = {
     needsAdmin(user);
     const { id, admin } = await readJson(req);
     run('UPDATE users SET role = ? WHERE id = ?', admin ? 'admin' : 'user', otherUser(id, user));
+    if (!admin) stopTasks(Number(id));
     send(res, 200, OK);
   },
   'POST /api/users/password': async (req, res, user) => {
@@ -556,6 +724,7 @@ const signedIn = {
   'DELETE /api/users': (req, res, user, query) => {
     needsAdmin(user);
     const id = otherUser(query.get('id'), user);
+    stopTasks(id);
     run('DELETE FROM users WHERE id = ?', id);
     forgetAccount(id);
     checkLink();
@@ -572,6 +741,15 @@ const signedIn = {
   'GET /api/hub': (req, res, user) => { needsAdmin(user); send(res, 200, linkStatus()); },
   'POST /api/hub': async (req, res, user) => { needsAdmin(user); await linkTo(await readJson(req), user); send(res, 200, OK); },
   'DELETE /api/hub': (req, res, user) => { needsAdmin(user); unlink(); send(res, 200, OK); },
+  'GET /api/connectors': (req, res, user) => { needsTools(req, user); send(res, 200, listConnectors()); },
+  'POST /api/connectors': async (req, res, user) => { needsTools(req, user); addConnectors(await readJson(req)); send(res, 202, OK); },
+  'POST /api/connectors/on': async (req, res, user) => {
+    needsTools(req, user);
+    const { id, on } = await readJson(req);
+    turnConnector(id, on === true);
+    send(res, 202, OK);
+  },
+  'DELETE /api/connectors': (req, res, user, query) => { needsTools(req, user); removeConnector(query.get('id')); send(res, 200, OK); },
   'POST /api/ollama': async (req, res, user) => { needsAdmin(user); send(res, 200, { count: await importOllama() }); },
   'GET /api/phone': async (req, res, user) => { needsAdmin(user); send(res, 200, await phoneStatus(server.address().port)); },
   'POST /api/phone': async (req, res, user) => {
@@ -587,8 +765,24 @@ const signedIn = {
     send(res, 200, variants.map(({ id, label, size }) => ({ id, label, size, disk })));
   },
   'POST /api/engine': (req, res, user) => { needsAdmin(user); engine.install().catch((e) => { engine.error = e.message; }); send(res, 202, OK); },
-  'POST /api/images': (req, res, user) => { needsAdmin(user); pictureMaker.install().catch((e) => { pictureMaker.error = e.message; }); send(res, 202, OK); },
-  'POST /api/videos': (req, res, user) => { needsAdmin(user); videoMaker.install().catch((e) => { videoMaker.error = e.message; }); send(res, 202, OK); },
+  'POST /api/makers': (req, res, user, query) => { needsAdmin(user); makerOf(query).install(); send(res, 202, OK); },
+  'DELETE /api/makers': async (req, res, user, query) => {
+    needsAdmin(user);
+    const maker = makerOf(query);
+    if (testing()?.id === maker.id) await stopTest();
+    await maker.remove();
+    forgetTest(maker.id);
+    send(res, 200, OK);
+  },
+  'GET /api/tests': (req, res, user, query) => send(res, 200, samples(query.get('kind'))),
+  'POST /api/tests': async (req, res, user, query) => { needsAdmin(user); await startTest(query.get('id') ?? '', complete); send(res, 202, OK); },
+  'DELETE /api/tests': async (req, res, user) => { needsAdmin(user); await stopTest(); send(res, 200, OK); },
+  'POST /api/tests/pick': async (req, res, user) => {
+    needsAdmin(user);
+    const { id, kind } = await readJson(req);
+    if (id) pick(id); else unpick(kind);
+    send(res, 200, OK);
+  },
   'POST /api/speech': (req, res, user) => { needsAdmin(user); speech.install().catch((e) => { speech.error = e.message; }); send(res, 202, OK); },
   'POST /api/hear': async (req, res, user, query) => {
     const signal = abortOnClose(res);
@@ -598,6 +792,7 @@ const signedIn = {
   'POST /api/preload': async (req, res) => {
     const { model } = await readJson(req);
     if (typeof model !== 'string') throw new UserError(400, 'Choose a model first.');
+    personFirst();
     if (isOllama(model)) await preloadOllama(model);
     else (await load(model, abortOnClose(res))).release();
     send(res, 200, OK);
@@ -617,7 +812,7 @@ const signedIn = {
   },
   'POST /api/models/pause': async (req, res, user, query) => { needsAdmin(user); await pauseModel(query.get('id')); send(res, 200, OK); },
   'POST /api/models/resume': async (req, res, user, query) => { needsAdmin(user); await resumeModel(query.get('id') ?? ''); send(res, 202, OK); },
-  'DELETE /api/models': async (req, res, user, query) => { needsAdmin(user); await removeModel(query.get('id') ?? ''); send(res, 200, OK); },
+  'DELETE /api/models': async (req, res, user, query) => { needsAdmin(user); await removeModel(query.get('id') ?? ''); forgetTest(query.get('id')); send(res, 200, OK); },
 };
 
 function checkSource(req) {
@@ -646,10 +841,15 @@ async function handle(req, res) {
     needsHere(user);
     return signedIn[route](req, res, user, query);
   }
-  if (path.startsWith('/v1/')) return openai(req, res, path);
+  if (path.startsWith('/v1/')) return counted(openai)(req, res, path);
   if (req.method === 'GET' && Object.hasOwn(STATIC, path)) {
     const [file, type] = STATIC[path];
     const body = await readFile(join(import.meta.dirname, 'public', file));
+    // Pages by a model run here: without Titanium's address, so without its cookies, and with no way to any other address.
+    if (path === '/page.html') {
+      res.setHeader('content-security-policy', `${PAGE_RULES}; frame-ancestors 'self'; sandbox allow-scripts`);
+      res.setHeader('x-dns-prefetch-control', 'off'); // looking up a name would also tell someone something
+    }
     return res.writeHead(200, { 'content-type': `${type}; charset=utf-8`, 'cache-control': 'no-cache' }).end(body);
   }
   if (route === 'GET /api/setup') {
@@ -685,7 +885,7 @@ async function handle(req, res) {
 
 // Other programs may offer an upgrade such as h2c; it is ignored and they get a normal answer. Needs Node 24.9, older ones refuse it.
 export const server = createServer({ shouldUpgradeCallback: (req) => req.url === '/api/link' }, (req, res) => {
-  res.setHeader('content-security-policy', "default-src 'self'; img-src 'self' data:; media-src blob:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
+  res.setHeader('content-security-policy', "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
   res.setHeader('x-content-type-options', 'nosniff');
   res.setHeader('referrer-policy', 'no-referrer');
   handle(req, res).catch((e) => {
@@ -728,6 +928,9 @@ server.on('error', async (e) => {
 server.on('listening', () => {
   console.log(`Titanium is running at http://localhost:${server.address().port}`);
   startLink(server.address().port);
+  startLibrary();
+  testWhenFree(complete);
+  startTasks(isQuiet, runTask);
   // Copies that were left when Titanium was stopped during a backup.
   readdir(DATA).then((names) => Promise.all(names.filter((n) => /^backup-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.db/.test(n)).map((n) => rm(join(DATA, n), { force: true })))).catch(console.error);
 });

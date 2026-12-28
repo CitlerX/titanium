@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Page</title>
+<!-- An empty frame for a page made by a model. main.js sends it with rules that shut it in, and they stay in force for what is written here. -->
+<script>
+// The rules do not cover WebRTC, which could still send something out. So it is taken away here,
+// together with frames inside the page, because each of those would bring its own.
+(() => {
+  for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'mozRTCPeerConnection', 'WebTransport']) delete window[name];
+  const watch = (root) => new MutationObserver(() => root.querySelectorAll('iframe, frame, object, embed').forEach((f) => f.remove())).observe(root, { childList: true, subtree: true });
+  watch(document);
+  const attach = Element.prototype.attachShadow;
+  Element.prototype.attachShadow = function (options) { const root = attach.call(this, options); watch(root); return root; };
+})();
+addEventListener('message', (e) => {
+  if (e.source !== parent) return;
+  document.open();
+  // Every other address is closed, so a link there would only leave an empty card.
+  document.addEventListener('click', (c) => { if (c.target.closest?.('a[href]:not([href^="#"])')) c.preventDefault(); });
+  document.addEventListener('keydown', (k) => { if (k.key === 'Escape') parent.postMessage('page escape', '*'); }); // leaves full size
+  addEventListener('pagehide', () => parent.postMessage({ gone: e.data.number }, '*'));
+  document.write(e.data.html);
+  document.close();
+}, { once: true });
+parent.postMessage('page ready', '*');
+</script>

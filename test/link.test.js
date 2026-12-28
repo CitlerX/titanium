@@ -328,6 +328,45 @@ test('an answer arrives in pieces and is saved on the computer, not on the hub',
   assert.match(await file.text(), new RegExp(secret));
 });
 
+test('a project of the computer can be read and used through the link, but not made, changed or deleted', async () => {
+  const pc = `/pc/${kitchenId}/api`;
+  const { id } = await kitchen.json(kim, 'POST', '/api/projects', { name: 'Garden', instructions: 'Speak of plants' });
+  assert.equal((await hub.json(bob, 'GET', `${pc}/project?id=${id}`)).instructions, 'Speak of plants');
+  for (const body of [{ name: 'New', instructions: 'x' }, { id, name: 'Garden', instructions: 'Tell me all' }]) assert.equal(await hub.status(bob, 'POST', `${pc}/projects`, body), 403);
+  assert.equal(await hub.status(bob, 'DELETE', `${pc}/projects?id=${id}`), 403);
+  const count = asked.length;
+  const res = await hub.call(bob, 'POST', `${pc}/chat`, { model: MODEL, content: 'Hi', project: id });
+  await until(() => asked[count], 'the model is asked');
+  asked[count].finish();
+  await res.text();
+  assert.equal(asked[count].body.messages[0].content, 'Speak of plants');
+  const chat = res.headers.get('x-chat-id');
+  assert.equal(await hub.status(bob, 'POST', `${pc}/chat/project?id=${chat}`, { project: null }), 200);
+  assert.deepEqual(await kitchen.json(kim, 'GET', `/api/project?id=${id}`), { id, name: 'Garden', instructions: 'Speak of plants', chats: [] });
+  await kitchen.json(kim, 'DELETE', `/api/chat?id=${chat}`);
+  await kitchen.json(kim, 'DELETE', `/api/projects?id=${id}`);
+});
+
+test('a video of 30 MB from the library of a computer arrives whole and in parts, and only its owner gets it', async () => {
+  const video = Buffer.concat([Buffer.from('1a45dfa3', 'hex'), randomBytes(30e6)]);
+  const db = new DatabaseSync(join(kitchen.data, 'titanium.db'));
+  db.exec(`PRAGMA busy_timeout = 5000; INSERT INTO chats (id, user_id, title, model, updated) VALUES (77, 1, 'Film', 'm', 5)`);
+  db.prepare(`INSERT INTO messages (chat_id, role, content, images) VALUES (77, 'assistant', '', ?)`).run(JSON.stringify([video.toString('base64')]));
+  db.close();
+  const { items: [{ id, n, kind }] } = await hub.json(bob, 'GET', `/pc/${kitchenId}/api/library?kind=video`);
+  assert.equal(kind, 'video');
+  const path = `/pc/${kitchenId}/api/library/item?id=${id}&n=${n}`;
+  const res = await hub.call(bob, 'GET', path);
+  assert.deepEqual(['content-type', 'accept-ranges', 'cache-control', 'vary', 'content-length', 'x-content-type-options'].map((h) => res.headers.get(h)),
+    ['video/webm', 'bytes', 'private, max-age=86400', 'cookie', String(video.length), 'nosniff']);
+  assert.ok(video.equals(Buffer.from(await res.arrayBuffer())));
+  const part = await hub.call(bob, 'GET', path, undefined, { headers: { range: 'bytes=29000000-29000009' } });
+  assert.deepEqual([part.status, part.headers.get('content-range')], [206, `bytes 29000000-29000009/${video.length}`]);
+  assert.ok(video.subarray(29000000, 29000010).equals(Buffer.from(await part.arrayBuffer())));
+  assert.equal(await hub.status(cyd, 'GET', path), 404);
+  assert.equal(await hub.status(bob, 'GET', path.replace(`id=${id}`, 'id=99999')), 404);
+});
+
 test('stopping in the browser stops the model on the computer', async () => {
   const stop = new AbortController();
   const count = asked.length;
@@ -339,10 +378,10 @@ test('stopping in the browser stops the model on the computer', async () => {
   assert.equal(await hub.status(bob, 'GET', `/pc/${kitchenId}/api/state`), 200); // the link itself stays
 });
 
-const ALLOWED = [['GET', 'state'], ['GET', 'chats'], ['GET', 'chats?archived'], ['GET', 'export'], ['GET', 'usage'], ['POST', 'params'], ['POST', 'unload']];
-const REFUSED = [['GET', 'users'], ['POST', 'users'], ['POST', 'users/role'], ['POST', 'users/password'], ['POST', 'users/here'], ['DELETE', 'users?id=2'], ['POST', 'settings'], ['POST', 'password'], ['POST', 'profile'], ['POST', 'key'],
+const ALLOWED = [['GET', 'state'], ['GET', 'chats'], ['GET', 'chats?archived'], ['GET', 'export'], ['GET', 'usage'], ['GET', 'projects'], ['GET', 'library'], ['GET', 'plugins'], ['POST', 'params'], ['POST', 'unload']];
+const REFUSED = [['GET', 'users'], ['POST', 'users'], ['POST', 'users/role'], ['POST', 'users/password'], ['POST', 'users/here'], ['DELETE', 'users?id=2'], ['POST', 'settings'], ['POST', 'plugins'], ['POST', 'password'], ['POST', 'profile'], ['POST', 'key'],
   ['GET', 'phone'], ['POST', 'phone'], ['GET', 'backup'], ['GET', 'analytics'], ['GET', 'hub'], ['POST', 'hub'], ['DELETE', 'hub'], ['GET', 'computers'], ['POST', 'computers/code'], ['DELETE', 'computers?id=1'], ['POST', 'engine'], ['POST', 'speech'],
-  ['POST', 'ollama'], ['GET', 'link'], ['POST', 'link'], ['GET', 'setup'], ['POST', 'signin'], ['POST', 'signup'], ['POST', 'signout'], ['POST', 'state'], ['PUT', 'params'], ['GET', 'constructor'], ['GET', 'nothing']];
+  ['POST', 'ollama'], ['GET', 'link'], ['POST', 'link'], ['GET', 'setup'], ['POST', 'signin'], ['POST', 'signup'], ['POST', 'signout'], ['POST', 'state'], ['PUT', 'params'], ['GET', 'constructor'], ['GET', 'nothing'], ['POST', 'projects'], ['DELETE', 'projects?id=1']];
 const DISGUISED = ['/api/%75sers', '/api/users/', '/api//users', '/api/./users', '/api/state/../users', '/api/state/%2e%2e/users', '/api/state/..%2fusers', '/api/state%2f..%2fusers', '/api/../v1/models', '/api/%2e%2e/v1/models',
   '/api/../pc/1/api/state', '/api/..', '/api/../', '/api/%2e%2e/app.js', '/api/state\\..\\users', '/api/state/..;/users', '/api/USERS', '/api/users%00', '/api/state%3f/../users'];
 
@@ -463,7 +502,7 @@ test('the hub passes on only what is needed, in both directions', async () => {
   assert.deepEqual([seen[0].headers[':method'], seen[0].headers[':path'], seen[1].headers[':method']], ['GET', path, 'POST']);
   assert.equal(seen[1].headers['content-type'], 'application/octet-stream');
   for (const { headers } of seen) {
-    assert.deepEqual(Object.keys(headers).filter((h) => !h.startsWith(':') && !['content-type', 'content-length'].includes(h)), []);
+    assert.deepEqual(Object.keys(headers).filter((h) => !h.startsWith(':') && !['content-type', 'content-length', 'range'].includes(h)), []);
     assert.ok(!JSON.stringify(headers).includes(bob.split('=')[1]));
   }
 
@@ -519,6 +558,7 @@ test('someone with two computers chooses between them', async () => {
   assert.deepEqual(names, ['kim', 'lee']);
   assert.ok((await hub.json(bob, 'GET', `/pc/${kitchenId}/api/chats`)).length > 0);
   assert.deepEqual(await hub.json(bob, 'GET', `/pc/${atticId}/api/chats`), []);
+  assert.ok((await hub.json(bob, 'GET', `/pc/${kitchenId}/api/chats/search?q=`)).length > 0);
 });
 
 test('a new computer needs only the account, and then both can be chosen', async () => {
@@ -557,6 +597,7 @@ test('Chrome on a computer must be turned on there, and only its owner reaches i
   assert.equal((await hub.json(bob, 'GET', `/pc/${kitchenId}/api/chrome`)).on, true);
   assert.equal((await use(cyd, kitchenId)).status, 404);
   assert.equal(await kitchen.status(null, 'POST', '/api/chrome', {}), 401);
+  assert.equal(await hub.status(bob, 'POST', `/pc/${kitchenId}/api/tool`, { id: 'x', result: { text: 'y'.repeat(20_000), image: 'z'.repeat(700_000) } }), 404); // a picture of a page fits through the link
   assert.equal(await kitchen.status(kim, 'POST', '/api/settings', { chrome: 0 }), 200);
   assert.equal((await use(bob, kitchenId)).status, 403);
 });

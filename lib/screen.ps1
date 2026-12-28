@@ -26,6 +26,7 @@ public static class Desk {
   [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] static extern void mouse_event(uint f, int x, int y, int d, int e);
   [DllImport("user32.dll")] static extern void keybd_event(byte k, byte s, uint f, int e);
+  [DllImport("user32.dll")] static extern uint MapVirtualKey(uint k, uint kind);
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int n);
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out R v, int n);
 
@@ -95,11 +96,11 @@ public static class Desk {
   }
   static string Cut(string s, int n) { s = s ?? ""; return s.Length > n ? s.Substring(0, n) : s; }
 
-  static string Picture(R b) {
+  static string Picture(R b, double grow) {
     int w = b.Rt - b.L, h = b.B - b.T; if (w < 1 || h < 1) return null;
     using (var full = new Bitmap(w, h)) {
       using (var g = Graphics.FromImage(full)) g.CopyFromScreen(b.L, b.T, 0, 0, full.Size);
-      double k = Math.Min(1, 1600.0 / Math.Max(w, h));
+      double k = Math.Min(grow, 1600.0 / Math.Max(w, h));
       using (var small = new Bitmap(Math.Max(1, (int)(w * k)), Math.Max(1, (int)(h * k)))) {
         using (var g = Graphics.FromImage(small)) { g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic; g.DrawImage(full, 0, 0, small.Width, small.Height); }
         using (var m = new MemoryStream()) { small.Save(m, System.Drawing.Imaging.ImageFormat.Png); return Convert.ToBase64String(m.ToArray()); }
@@ -107,7 +108,8 @@ public static class Desk {
     }
   }
 
-  public static string Look(string chat) {
+  // `part`: the middle, width and height of the piece to show in the picture, or null for the whole window.
+  public static string Look(string chat, int[] part) {
     var front = GetForegroundWindow(); var windows = new List<object>();
     var all = Windows();
     foreach (var w in all) windows.Add(new Dictionary<string, object> { { "id", w.ToInt64() }, { "title", Title(w) }, { "app", App(w) }, { "small", IsIconic(w) } });
@@ -121,16 +123,21 @@ public static class Desk {
       for (int i = 0; i < 4 && browser && items.Count < 25; i++) { Thread.Sleep(500); items = Items(front, box); } // browsers only start describing their pages when asked
       if (items.Count == 0 && problem != null) throw new Exception(problem);
       seen["items"] = items; seen["box"] = new[] { box.L, box.T, box.Rt, box.B };
-      seen["image"] = Picture(box);
+      if (part != null) box = new R { L = Math.Max(box.L, part[0] - part[2] / 2), T = Math.Max(box.T, part[1] - part[3] / 2), Rt = Math.Min(box.Rt, part[0] + part[2] / 2), B = Math.Min(box.B, part[1] + part[3] / 2) };
+      seen["image"] = Picture(box, part == null ? 1 : 3); // small letters are easier to read when they are made bigger
+      if (part != null && seen["image"] == null) throw new Exception("That place is outside the window. Look at the screen again.");
     }
     return new System.Web.Script.Serialization.JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(seen);
   }
 
-  // Moves there only if the window the model saw is what lies under the point.
-  public static void Aim(IntPtr h, int x, int y) {
+  // Goes on only if the window the model saw is what lies under the point.
+  static void Check(IntPtr h, int x, int y) {
     if (!Focus(h)) throw new Exception("That window could not be brought to the front. Look at the screen again.");
     var hit = WindowFromPoint(new P { X = x, Y = y }); var top = GetAncestor(hit, 2);
     if (top != h && !(Pid(top) == Pid(h) && Front(h).Contains(top))) throw new Exception("Another window covers that place. Look at the screen again.");
+  }
+  public static void Aim(IntPtr h, int x, int y) {
+    Check(h, x, y);
     SetCursorPos(x, y); Thread.Sleep(80);
   }
   // Pages move while the model thinks, so the thing it chose is looked up again just before the click.
@@ -157,11 +164,33 @@ public static class Desk {
     if (best == null || (name == "" && near > 40)) throw new Exception("That is not on the screen any more. Look at the screen again.");
     return best;
   }
-  public static void Click(bool right, bool twice) {
+  public static void Click(bool right, int times) {
     uint down = right ? 8u : 2u;
-    for (int i = 0; i < (twice ? 2 : 1); i++) { mouse_event(down, 0, 0, 0, 0); Thread.Sleep(30); mouse_event(down * 2, 0, 0, 0, 0); Thread.Sleep(50); }
+    for (int i = 0; i < times; i++) { mouse_event(down, 0, 0, 0, 0); Thread.Sleep(30); mouse_event(down * 2, 0, 0, 0, 0); Thread.Sleep(50); }
   }
   public static void Wheel(int steps) { for (int i = 0; i < Math.Abs(steps); i++) { mouse_event(0x800, 0, 0, steps > 0 ? -120 : 120, 0); Thread.Sleep(20); } } // browsers cut one big turn short
+  // Lets go of keys; 1 is the left mouse button. Also run by itself when the script that held them was stopped.
+  public static void Up(int[] codes) { foreach (int c in codes) if (c == 1) mouse_event(4, 0, 0, 0, 0); else Key(c, 2); }
+  static void Key(int c, uint how) { keybd_event((byte)c, (byte)MapVirtualKey((uint)c, 0), how | (c >= 33 && c <= 46 ? 1u : 0u), 0); } // arrows and their neighbours are marked, or they count as the number pad
+  public static void Drag(IntPtr h, int x, int y, int toX, int toY) {
+    Check(h, toX, toY); Aim(h, x, y);
+    try {
+      mouse_event(2, 0, 0, 0, 0); Thread.Sleep(150);
+      for (int i = 1; i <= 25; i++) { SetCursorPos(x + (toX - x) * i / 25, y + (toY - y) * i / 25); Thread.Sleep(20); } // programs only see a drag when the mouse passes the places between
+      Thread.Sleep(250);
+    } finally { Up(new[] { 1 }); }
+  }
+  // Gives false when another window came to the front, which must not get the keys.
+  public static bool Hold(IntPtr h, int[] codes, int ms) {
+    try {
+      foreach (int c in codes) Key(c, 0);
+      for (var end = DateTime.Now.AddMilliseconds(ms); DateTime.Now < end; Key(codes[codes.Length - 1], 0)) { // a held key repeats
+        Thread.Sleep(40);
+        if (GetForegroundWindow() != h) return false;
+      }
+      return true;
+    } finally { Up(codes); }
+  }
   public static bool Secret() { try { return AutomationElement.FocusedElement.Current.IsPassword; } catch { return false; } }
   public static void Keys(string k) { System.Windows.Forms.SendKeys.SendWait(k); }
 
@@ -177,12 +206,25 @@ public static class Desk {
 [Desk]::Start()
 $h = [IntPtr][long]$v.window
 $note = ''
+$part = $null
+if ($v.do -eq 'release') { [Desk]::Up([int[]]$v.codes); return }
 if ($v.kind) { $v.x, $v.y = [Desk]::Find($h, $v.kind, $v.name, $v.x, $v.y) }
 switch ($v.do) {
   'focus' { if (-not [Desk]::Focus($h)) { throw 'That window could not be brought to the front.' } }
-  'click' { [Desk]::Aim($h, $v.x, $v.y); [Desk]::Click($v.right, $v.twice) }
+  'click' { [Desk]::Aim($h, $v.x, $v.y); [Desk]::Click($v.right, $v.times) }
+  'hover' { [Desk]::Aim($h, $v.x, $v.y) }
+  'drag' {
+    if ($v.to.kind) { $v.to.x, $v.to.y = [Desk]::Find($h, $v.to.kind, $v.to.name, $v.to.x, $v.to.y) }
+    [Desk]::Drag($h, $v.x, $v.y, $v.to.x, $v.to.y)
+  }
+  'hold' {
+    if (-not [Desk]::Focus($h)) { throw 'That window could not be brought to the front.' }
+    if (-not [Desk]::Hold($h, [int[]]$v.codes, $v.ms)) { $note = 'Another window came to the front, so the key was let go.' }
+  }
+  'zoom' { if (-not [Desk]::Focus($h)) { throw 'That window could not be brought to the front.' }; $part = [int[]]@($v.x, $v.y, $v.width, $v.height) }
+  'wait' { Start-Sleep -Milliseconds $v.ms }
   'type' {
-    [Desk]::Aim($h, $v.x, $v.y); [Desk]::Click($false, $false); Start-Sleep -Milliseconds 250
+    [Desk]::Aim($h, $v.x, $v.y); [Desk]::Click($false, 1); Start-Sleep -Milliseconds 250
     if ([Desk]::Secret()) { throw 'Passwords must be typed by the person.' }
     if ($v.clear) { [Desk]::Keys('^a') }
     [Desk]::Keys($v.keys)
@@ -206,4 +248,4 @@ switch ($v.do) {
   }
 }
 if ($v.do -ne 'look') { Start-Sleep -Milliseconds $(if ($v.do -eq 'open') { 1500 } else { 800 }) }
-"$note`n$([Desk]::Look($v.chat))"
+"$note`n$([Desk]::Look($v.chat, $part))"

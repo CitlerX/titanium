@@ -1,8 +1,14 @@
+import { drawBest } from './best.js';
+import { showCard, startCards } from './cards.js';
+import { drawFind } from './find.js';
 import { startGlass } from './glass.js';
+import { drawLibrary } from './library.js';
 import { lines } from './lines.js';
 import { el, markdown } from './markdown.js';
 import { record } from './mic.js';
-import { applyLook, connectCard, drawComputers, drawSettingsMenu, drawSettingsPage, drawSpeech, notifyDone, paramFields, readAloud, redraw, speechLanguage, thinkingOptions } from './settings.js';
+import { drawPlugins } from './plugins.js';
+import { drawProjects } from './projects.js';
+import { applyLook, connectCard, drawComputers, drawSettingsMenu, drawSettingsPage, drawSpeech, field, notifyDone, paramFields, readAloud, redraw, speechLanguage, thinkingOptions } from './settings.js';
 import { tour } from './tour.js';
 
 const $ = (id) => document.getElementById(id);
@@ -18,6 +24,7 @@ let visit = 0; // goes up on every switch, so late answers from the last compute
 let state; // latest /api/state of the chosen computer, undefined until it has answered
 let tabs = []; // the open chats, in the order they are shown
 let tab = blankTab(); // the one on the screen
+let projects = []; // of the chosen computer: id, name and number of chats
 let signingUp = false;
 let joining = false; // setting up with an account from another computer
 let pollTimer;
@@ -149,6 +156,7 @@ function remembered() {
 async function enter(id, stay = false) {
   visit++;
   leaveTabs();
+  projects = [];
   tab = blankTab(); // empty until the new computer has told which chats it has
   if (recording) {
     recording.stop().catch(() => {});
@@ -189,6 +197,7 @@ function drawHub() {
   $('offline').textContent = now && !now.online ? `${now.name} is not connected. Turn it on and start Titanium there.` : '';
   for (const b of document.querySelectorAll('[data-admin]')) b.hidden = !hubAdmin();
   for (const b of document.querySelectorAll('[data-computer]')) b.hidden = !state;
+  for (const b of document.querySelectorAll('[data-tools]')) b.hidden = !state?.user.tools;
   drawComputers(toolbox);
   drawPlaces();
 }
@@ -231,7 +240,7 @@ async function checkChromes() {
   await Promise.all(choices().filter((c) => c.online).map(async (c) => {
     try {
       const { on: allowed, found } = await request('GET', on(c.id, '/api/chrome'));
-      chromes[c.id] = !allowed ? 'Turned off there. Turn it on at that computer, under Settings, Computers.' : !found ? 'Chrome is not installed there.' : '';
+      chromes[c.id] = !allowed ? 'Turned off there. Turn it on at that computer, under Settings, Computers, and see that Chrome is on under Plugins.' : !found ? 'Chrome is not installed there.' : '';
     } catch {
       chromes[c.id] = 'Cannot be used. It needs the newest Titanium and your account as admin there.';
     }
@@ -248,7 +257,7 @@ async function chromeStep({ id, name, args }, target, seen, signal) {
   } catch (e) {
     result = { text: `It failed: ${e.message}` };
   }
-  if (!signal.aborted) await api('POST /api/tool', { id, result: { text: result.text } });
+  if (!signal.aborted) await api('POST /api/tool', { id, result: { text: result.text, image: result.image } }); // a picture only after chrome_look
 }
 
 // The page for when no computer is open: choose one, connect one, or wait for one.
@@ -297,7 +306,7 @@ async function refresh() {
     if (started === visit && !state) drawPlace(e.message);
     throw e;
   } finally {
-    const busy = state && current()?.online && (state.engine.status === 'installing' || state.speech.status === 'installing' || Object.keys(MAKERS).some((k) => state[k]?.status === 'installing') || state.loading || state.models.some((m) => /downloading|verifying/.test(m.status)));
+    const busy = state && current()?.online && (state.engine.status === 'installing' || state.speech.status === 'installing' || state.testing || state.makers?.some((m) => m.status === 'installing') || state.loading || state.models.some((m) => /downloading|verifying/.test(m.status)));
     if (started === visit) {
       clearTimeout(pollTimer);
       pollTimer = setTimeout(() => refresh().catch(() => {}), busy ? 700 : state ? 10_000 : 3000);
@@ -317,6 +326,7 @@ function arrive(chats) {
   drawHub();
   drawChats(chats);
   restoreTabs(chats);
+  loadProjects().catch(() => {}); // a computer with an older Titanium has none
   if (!$('settings').hidden) return drawSettingsMenu(toolbox, openSettings);
   showPage('chat');
   $('prompt').focus();
@@ -331,11 +341,11 @@ function drawState() {
   document.body.dataset.heat = tabs.some((t) => t.answering) || state.loading ? 'hot' : state.loaded ? 'warm' : 'cold';
 
   const select = $('model');
-  const ids = [...ready.map((m) => m.id), ...readyMakers()].join();
+  const ids = [...ready.map((m) => m.id), ...readyMakers().map((m) => [m.id, state.best[m.what]?.id])].join();
   if (select.dataset.ids !== ids || !select.options.length) {
     const wanted = select.value || localStorage.model;
     select.dataset.ids = ids;
-    select.replaceChildren(el('button', {}, el('selectedcontent')), ...(ready.length ? ready.map((m) => new Option(m.id.slice(m.id.indexOf('/') + 1) + (m.ollama ? ' (Ollama)' : ''), m.id)) : [new Option('No models yet', '')]), ...readyMakers().map((k) => new Option(MAKERS[k].option, state[k].id)));
+    select.replaceChildren(el('button', {}, el('selectedcontent')), ...(ready.length ? ready.map((m) => new Option(m.id.slice(m.id.indexOf('/') + 1) + (m.ollama ? ' (Ollama)' : ''), m.id)) : [new Option('No models yet', '')]), ...makerOptions());
     if ([...select.options].some((o) => o.value === wanted)) select.value = wanted;
   }
   drawMode();
@@ -348,7 +358,9 @@ function drawState() {
   $('hardware').textContent = `${place === 'here' ? 'This computer' : placeName()} has ${whole(state.memory)} of memory${gpu ? ` and ${gpu.name} with ${whole(gpu.memory)}` : ''}.`;
 
   drawSpeech(toolbox);
-  Object.keys(MAKERS).forEach(drawMaker);
+  $('open-best').hidden = place !== 'here' || !state.makers;
+  $('makers').hidden = $('open-best').hidden || readyMakers().length > 0;
+  drawBest(toolbox);
 
   const engine = $('engine');
   engine.hidden = state.engine.status === 'ready';
@@ -379,31 +391,21 @@ function drawState() {
 }
 
 // Pictures need a description and a shape; thinking and added pictures do nothing there.
-const MAKERS = {
-  images: { title: 'Make pictures', option: 'Make pictures (Z-Image-Turbo)', what: 'picture', about: 'Z-Image-Turbo makes pictures from words', needs: 8 },
-  videos: { title: 'Make videos', option: 'Make videos (FastWan 2.2)', what: 'video', about: 'FastWan 2.2 makes videos of 5 seconds, without sound, from words', needs: 12 },
-};
-const readyMakers = () => Object.keys(MAKERS).filter((k) => state?.[k]?.status === 'ready'); // a computer with an older Titanium does not say
-const drawing = () => readyMakers().find((k) => $('model').value === state[k].id);
+const readyMakers = () => state?.makers?.filter((m) => m.status === 'ready') ?? []; // a computer with an older Titanium does not say
+const drawing = () => readyMakers().find((m) => m.id === $('model').value);
 function drawMode() {
   const on = drawing();
   $('think').hidden = $('add-picture').hidden = !!on;
   $('shaping').hidden = !on;
   $('tools').hidden = !!on || !state?.user.tools;
-  $('prompt').placeholder = on ? `Describe a ${MAKERS[on].what}` : 'Write a message';
+  $('prompt').placeholder = on ? `Describe a ${on.what}` : 'Write a message';
 }
-function drawMaker(key) {
-  const maker = state[key];
-  const { title, what, about, needs } = MAKERS[key];
-  const box = $(key);
-  box.hidden = !maker || maker.status === 'ready';
-  const now = JSON.stringify([maker, hubAdmin(), placeName()]);
-  if (box.hidden || box.dataset.drawn === now) return;
-  box.dataset.drawn = now;
-  box.replaceChildren(el('h2', {}, title), ...(maker.status === 'installing'
-    ? [el('p', {}, `Downloading ${size(maker.done)} of ${size(maker.total)}`), progress(title, maker.done, maker.total)]
-    : [el('p', {}, maker.error ?? `${about} on ${place === 'here' ? 'this computer' : placeName()}. The download is ${size(maker.total)} from GitHub and Hugging Face, and it works best with ${needs} GB of graphics memory or more.`),
-      hubAdmin() ? button(`Install ${what} maker`, act(`POST /api/${key}`)) : el('p', {}, place === 'here' ? 'Ask the admin to install it.' : `Install it in Titanium on ${placeName()}.`)]));
+// The recommended one of each kind comes first.
+function makerOptions() {
+  const makers = readyMakers();
+  const best = (m) => state.best[m.what]?.id === m.id;
+  return makers.toSorted((a, b) => a.what.localeCompare(b.what) || best(b) - best(a))
+    .map((m) => new Option(`Make ${m.what}s (${m.name}${best(m) && makers.filter((o) => o.what === m.what).length > 1 ? ', recommended' : ''})`, m.id));
 }
 
 /* Hardware: how busy the computer is, in a panel that stays open while you chat */
@@ -450,6 +452,12 @@ function progress(label, done, total) {
   return bar;
 }
 
+function useModel(id) {
+  newChat();
+  $('model').value = localStorage.model = id;
+  drawMode();
+}
+
 function localRow(m, admin) {
   const q = encodeURIComponent(m.id);
   const text = {
@@ -466,7 +474,7 @@ function localRow(m, admin) {
     if (m.status === 'paused' || m.status === 'error') actions.push(keyed('toggle', button('Resume', act(`POST /api/models/resume?id=${q}`))));
   }
   if (m.status === 'ready') {
-    actions.push(keyed('toggle', button('Chat', () => { newChat(); $('model').value = m.id; localStorage.model = m.id; drawMode(); })));
+    actions.push(keyed('toggle', button('Chat', () => useModel(m.id))));
   }
   if (admin) {
     actions.push(keyed('delete', button(m.ollama ? 'Remove' : 'Delete', async () => {
@@ -538,27 +546,43 @@ function resultRow({ repo, downloads, likes }) {
   return el('li', {}, details);
 }
 
+function openBest() {
+  showPage('best');
+  drawBest(toolbox);
+}
+
 function openModels() {
   showPage('models');
   if (!$('results').childElementCount) search('');
 }
 
+// The pages of the side menu. Each draws itself into its own body every time it is opened.
+const DRAW = { find: drawFind, projects: drawProjects, library: drawLibrary, plugins: drawPlugins, best: () => drawBest(toolbox) };
+const openPage = attempt(async (name, ...what) => {
+  showPage(name);
+  $(name).querySelector('.scroll').scrollTop = 0;
+  await DRAW[name]($(`${name}-body`), toolbox, ...what);
+});
+
 /* Chat */
 
 function showPage(name) {
   if (!state && name !== 'settings') name = 'place'; // no computer is open
-  $('place').hidden = name !== 'place';
-  $('chat').hidden = name !== 'chat';
-  $('models').hidden = name !== 'models';
-  $('settings').hidden = name !== 'settings';
+  for (const page of document.querySelectorAll('#app > main')) page.hidden = page.id !== name;
   $('open-models').toggleAttribute('aria-current', name === 'models');
+  $('open-best').toggleAttribute('aria-current', name === 'best');
+  $('open-more').toggleAttribute('aria-current', name === 'models' || name === 'best');
+  for (const b of document.querySelectorAll('[data-page]')) b.toggleAttribute('aria-current', b.dataset.page === name);
   $('side-settings').hidden = name !== 'settings';
   $('side-main').hidden = name === 'settings';
   document.body.classList.remove('menu-open');
 }
 
 function drawChats(chats) {
-  for (const t of tabs) t.title = chats.find((c) => c.id === t.id)?.title ?? t.title;
+  for (const t of tabs) {
+    const chat = chats.find((c) => c.id === t.id);
+    if (chat) Object.assign(t, { title: chat.title, project: chat.project ?? null });
+  }
   $('chats').replaceChildren(...chats.map(({ id, title }) => {
     const open = button(title, (e) => openChat(id, title, e.ctrlKey || e.metaKey), { className: 'row', title });
     open.dataset.chat = id;
@@ -581,12 +605,41 @@ function drawChats(chats) {
 }
 const markChat = () => api('GET /api/chats').then(drawChats);
 
+/* The project of a chat: its name by the message field, and a list in Chat controls to move it */
+
+const inProject = el('select', { className: 'pick' });
+const projectField = field('Project', 'The model also follows the instructions of the project.', inProject);
+function drawProject() {
+  const name = projects.find((p) => p.id === tab.project)?.name;
+  $('in-project').hidden = !name;
+  $('in-project').querySelector('span').textContent = name ?? '';
+  $('in-project').setAttribute('aria-label', `Project: ${name}`);
+  projectField.hidden = !projects.length;
+  redraw(inProject, projects.map((p) => [p.id, p.name]), () => [new Option('None', ''), ...projects.map((p) => new Option(p.name, p.id))]);
+  inProject.value = tab.project ?? '';
+  inProject.disabled = !!tab.answering && !tab.id; // the first message is on its way with the project it had
+}
+async function loadProjects() {
+  projects = await api('GET /api/projects');
+  for (const t of tabs) if (!projects.some((p) => p.id === t.project)) t.project = null; // deleted
+  drawProject();
+  return projects;
+}
+inProject.onchange = attempt(async () => {
+  const t = tab;
+  const project = Number(inProject.value) || null;
+  try {
+    if (t.id) await api(`POST /api/chat/project?id=${t.id}`, { project });
+    t.project = project;
+  } finally { drawProject(); }
+});
+
 function hello() { return el('h1', { className: 'hello' }, 'What do you want to know?'); }
 
 /* Tabs: several chats open at once. Each keeps its own messages, answer, settings and unsent text. */
 
 function blankTab() {
-  return { id: null, title: 'New chat', box: el('div', { className: 'column' }, hello()), params: {}, model: '', draft: '', pictures: [], scroll: 0, answering: null, loaded: true, unread: false, paint: null, videos: new Map() };
+  return { id: null, title: 'New chat', project: null, box: el('div', { className: 'column' }, hello()), params: {}, model: '', draft: '', pictures: [], scroll: 0, answering: null, loaded: true, unread: false, paint: null, videos: new Map() };
 }
 const newTab = () => ({ ...blankTab(), params: { ...state.user.params } });
 
@@ -596,6 +649,7 @@ function dropTab(t) {
   t.answering = null;
   for (const src of t.videos.values()) URL.revokeObjectURL(src);
   t.videos.clear();
+  t.box.remove();
 }
 function leaveTabs() {
   window.speechSynthesis?.cancel();
@@ -613,7 +667,12 @@ function showTab(t) {
     usePictures(t.pictures);
   }
   t.unread = false;
-  $('scroll').replaceChildren(t.box);
+  // The others only hide, because a page in a card would start again if it left the document.
+  if (!t.box.isConnected) $('scroll').append(t.box);
+  for (const box of $('scroll').children) {
+    box.hidden = box !== t.box;
+    if (box.hidden) box.querySelectorAll('video, audio').forEach((m) => m.pause());
+  }
   t.paint?.(); // an answer is only drawn while it can be seen
   $('scroll').scrollTop = Math.min(t.scroll, $('scroll').scrollHeight);
   if ([...$('model').options].some((o) => o.value === t.model)) $('model').value = t.model;
@@ -631,9 +690,13 @@ async function loadTab(t) {
   try {
     const chat = await api(`GET /api/chat?id=${t.id}`);
     if (!tabs.includes(t)) return;
-    Object.assign(t, { loaded: true, params: chat.params, model: chat.model, scroll: Infinity });
+    Object.assign(t, { loaded: true, project: chat.project ?? null, params: chat.params, model: chat.model, scroll: Infinity });
     t.box.replaceChildren();
-    for (const m of chat.messages) addMessage(m.role, t).show(m.content, m.reasoning, m.images);
+    for (const m of chat.messages) {
+      const message = addMessage(m.role, t);
+      message.show(m.content, m.reasoning, m.images);
+      m.cards?.forEach(message.card); // a computer with an older Titanium sends none
+    }
     if (t !== tab) return;
     showTab(t);
     await goToEnd(t);
@@ -646,10 +709,11 @@ async function loadTab(t) {
 }
 
 const unused = (t) => t.loaded && !t.id && !t.answering && !(t === tab ? $('prompt').value.trim() || pictures.length : t.draft.trim() || t.pictures.length);
-function newChat() {
+function newChat(project = null) {
   if (!state) return showPage('place');
-  let t = unused(tab) ? tab : tabs.find(unused);
-  if (!t) tabs.push(t = { ...newTab(), model: $('model').value });
+  const free = (o) => unused(o) && o.project === project;
+  let t = free(tab) ? tab : tabs.find(free);
+  if (!t) tabs.push(t = { ...newTab(), model: $('model').value, project });
   showTab(t);
   showPage('chat');
   $('prompt').focus();
@@ -725,6 +789,7 @@ function drawTabs() {
   const shown = $('tabs').querySelector('[aria-current]')?.parentElement;
   if (shown && $('tabs').dataset.shown !== String(tabs.indexOf(tab))) shown.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   $('tabs').dataset.shown = tabs.indexOf(tab);
+  drawProject();
 }
 
 // Pictures get their height when they are drawn, and the end of the chat moves down with it.
@@ -781,12 +846,14 @@ function addMessage(role, t) {
   });
   const speak = button('Read aloud', () => readAloud(body.innerText, speak));
   const tools = el('div', { className: 'answer-tools', hidden: true }, copy, ...(window.speechSynthesis ? [speak] : []));
-  const node = el('article', { className: role }, thinking, body, tools);
+  const cards = el('div', { className: 'cards' });
+  const node = el('article', { className: role }, thinking, body, cards, tools);
   node.setAttribute('aria-label', role === 'user' ? 'You' : 'Model');
   t.box.append(node);
   return {
     node,
     body,
+    card: (card) => showCard(cards, card, toolbox),
     show(text, reasoning = '', images = []) {
       thinking.hidden = !reasoning.trim();
       if (reasoning) thoughts.replaceChildren(markdown(reasoning));
@@ -811,8 +878,9 @@ function setAnswering(t, abort) {
   drawState();
 }
 
-const ASKS = { write_file: 'Write this file?', delete_file: 'Move this to the recycle bin?', move_file: 'Move this?', run_command: 'Run this command?', make_tool: 'Make this new tool?' };
-const DOING = { chrome_open: 'Opening', chrome_read: 'Reading', chrome_click: 'Clicking', chrome_type: 'Typing in', chrome_back: 'Going back' };
+const ASKS = { write_file: 'Write this file?', make_document: 'Make this file?', delete_file: 'Move this to the recycle bin?', move_file: 'Move this?', run_command: 'Run this command?', make_tool: 'Make this new tool?', start_command: 'Start this command?', save_skill: 'Save this skill?', schedule_task: 'Let the model do this by itself at the set time?' };
+const DOING = { chrome_open: 'Opening', chrome_read: 'Reading', chrome_click: 'Clicking', chrome_type: 'Typing in', chrome_back: 'Going back',
+  chrome_forward: 'Going forward', chrome_tabs: 'Changing tabs', chrome_scroll: 'Scrolling', chrome_hover: 'Pointing at', chrome_keys: 'Pressing keys', chrome_look: 'Looking', chrome_find: 'Finding words', chrome_wait: 'Waiting' };
 
 // Shows what the model wants to do, word for word, and waits for the person.
 function askTool({ id, name, args, code }, node) {
@@ -827,16 +895,41 @@ function askTool({ id, name, args, code }, node) {
   card.scrollIntoView({ block: 'nearest' });
 }
 
-function askQuestion({ id, question, options }, node) {
+// One question with one answer is sent by the first click. Otherwise the person chooses for all of them first.
+function askQuestions({ id, questions }, node) {
   const card = el('form', { className: 'panel ask' });
-  const answer = async (text) => { await api('POST /api/tool', { id, result: { text } }); card.remove(); drawTabs(); };
-  const own = el('input', { required: true, maxLength: 2000, placeholder: options.length ? 'Or write your own answer' : 'Your answer' });
-  own.setAttribute('aria-label', 'Your answer');
+  const send = async (result) => { await api('POST /api/tool', { id, result }); card.remove(); drawTabs(); };
+  const quick = questions.length === 1 && !questions[0].multiple;
+  const fields = questions.map(({ question, options, multiple }) => {
+    const own = el('input', { maxLength: 2000, placeholder: options.length ? 'Or write your own answer' : 'Your answer' });
+    own.setAttribute('aria-label', `Your own answer: ${question}`);
+    const clear = () => choices.forEach((c) => { c.ariaPressed = 'false'; });
+    const choices = options.map(({ label, description }) => {
+      const choice = el('button', { type: 'button', className: 'choice', ariaPressed: 'false' }, el('strong', {}, label), ...(description ? [el('span', { className: 'quiet' }, description)] : []));
+      choice.onclick = attempt(async () => {
+        if (quick) return send({ answers: [label] });
+        const on = choice.ariaPressed !== 'true';
+        if (!multiple) { clear(); own.value = ''; }
+        choice.ariaPressed = String(on);
+      });
+      return choice;
+    });
+    if (!multiple) own.oninput = clear;
+    return {
+      box: el('fieldset', {}, el('legend', {}, question), ...(multiple ? [el('span', { className: 'quiet' }, 'Choose one or more')] : []), ...choices, own),
+      answer: () => [...options.filter((_, i) => choices[i].ariaPressed === 'true').map((o) => o.label), own.value.trim()].filter(Boolean).join(', '),
+    };
+  });
   card.setAttribute('aria-label', 'The model asks a question');
-  card.append(el('strong', {}, question), ...(options.length ? [el('div', { className: 'actions' }, ...options.map((o) => button(o, () => answer(o))))] : []), own, el('div', { className: 'actions' }, el('button', { className: 'primary' }, 'Answer')));
-  card.onsubmit = attempt(() => answer(own.value));
+  card.append(...fields.map((f) => f.box), el('div', { className: 'actions' }, el('button', { className: 'primary' }, 'Answer'), button('Skip', () => send({ skipped: true }))));
+  card.onsubmit = attempt(() => {
+    const answers = fields.map((f) => f.answer());
+    if (!answers.some(Boolean)) throw new Error('Choose or write an answer, or press Skip.');
+    return send({ answers });
+  });
   node.append(card);
   card.scrollIntoView({ block: 'nearest' });
+  notifyDone(questions[0].question.slice(0, 100), 'The model asks a question');
 }
 
 function showPlan({ steps, done }, node) {
@@ -853,7 +946,7 @@ function noModel() {
 
 // "/preload" loads the chosen model, "/preload qwen" the one with that in its name, so the first answer comes sooner.
 async function preload(name) {
-  const makers = readyMakers().map((k) => state[k].id);
+  const makers = readyMakers().map((m) => m.id);
   const models = [...$('model').options].filter((o) => o.value && !makers.includes(o.value));
   if (!models.length) noModel();
   const wanted = name.toLowerCase();
@@ -927,7 +1020,7 @@ async function sendMessage() {
   try {
     const res = await fetch(at('/api/chat'), {
       method: 'POST', signal: abort.signal, headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ chatId: t.id, model, content, images, ...(maker && { shape: $('shape').value }), params: { ...t.params, tools: state.user.tools && t.params.tools, chrome: !!target } }),
+      body: JSON.stringify({ chatId: t.id, project: t.project, model, content, images, ...(maker && { shape: $('shape').value }), params: { ...t.params, tools: state?.user.tools && t.params.tools, chrome: !!target } }),
     });
     if (!res.ok) throw new Error((await res.json().catch(() => null))?.error.message ?? 'Titanium did not answer. Check that it is still running.');
     started = true;
@@ -937,14 +1030,21 @@ async function sendMessage() {
       const part = JSON.parse(line);
       if (part.error) throw new Error(part.error);
       if (part.ask) { askTool(part.ask, reply.node); drawTabs(); continue; }
-      if (part.question) { askQuestion(part.question, reply.node); drawTabs(); continue; }
+      if (part.question) { askQuestions(part.question, reply.node); drawTabs(); continue; }
       if (part.step !== undefined) {
-        doing = !part.step ? 'Getting ready to draw…' : part.step < state[maker].steps ? `Drawing, step ${part.step} of ${state[maker].steps}…` : `Finishing the ${MAKERS[maker].what}…`;
+        doing = !part.step ? 'Getting ready to draw…' : part.step < maker.steps ? `Drawing, step ${part.step} of ${maker.steps}…` : `Finishing the ${maker.what}…`;
         frame ||= requestAnimationFrame(paint);
         continue;
       }
       if (part.picture) result = [part.picture];
       if (part.note) { reply.node.append(el('p', { className: 'quiet' }, part.note)); continue; }
+      if (part.card) {
+        const follow = t === tab && atEnd();
+        reply.card(part.card);
+        if (follow) $('scroll').scrollTop = $('scroll').scrollHeight;
+        continue;
+      }
+      if (part.notify) { if (!notifyDone(part.notify, 'The model has a message')) toast(`The model says: ${part.notify}`); continue; }
       if (part.plan) { showPlan(part.plan, reply.node); continue; }
       if (part.chrome) {
         const { name, args } = part.chrome;
@@ -1052,7 +1152,7 @@ async function dictate() {
 function useParams(values) {
   const params = tab.params = { ...values };
   const mark = () => $('open-controls').classList.toggle('changed', Object.keys(params).some((k) => !['thinking', 'tools', 'chrome'].includes(k) && params[k] !== ''));
-  $('controls').replaceChildren(el('h2', {}, 'This chat'), ...paramFields(params, mark));
+  $('controls').replaceChildren(el('h2', {}, 'This chat'), projectField, ...paramFields(params, mark));
   mark();
   $('tools').setAttribute('aria-pressed', !!params.tools);
   $('thinking').value = params.thinking ?? 'auto';
@@ -1066,9 +1166,14 @@ async function loadOllama() {
 
 const toolbox = {
   api, at, act, attempt, button, progress, refresh, size, toast, openChat, loadOllama, choices, hubAdmin, placeName,
+  newChat, loadProjects,
+  openPage: (name) => openPage(name),
+  openBest: () => change(openBest),
+  openSettings: (page) => openSettings(page),
   state: () => state,
   hub: () => hub,
   here: () => place === 'here',
+  use: useModel,
   save: attempt((changes) => act('POST /api/settings', changes)()),
   reopen: (page) => drawSettingsPage(page, toolbox),
   tour: () => { showPage('chat'); requestAnimationFrame(() => tour()); },
@@ -1095,10 +1200,13 @@ function enterSettings(page) {
 
 /* Wiring */
 
-$('new-chat').onclick = $('new-tab').onclick = newChat;
+$('new-chat').onclick = $('new-tab').onclick = () => newChat();
+$('in-project').onclick = () => openPage('projects', tab.project);
+$('controls').ontoggle = (e) => { if (e.newState === 'open') loadProjects().catch(() => {}); };
 $('open-models').onclick = () => change(openModels);
+$('open-best').onclick = $('see-best').onclick = () => change(openBest);
 $('open-hardware').onclick = () => { showHardware(!$('hardware-panel').matches(':popover-open')); document.body.classList.remove('menu-open'); };
-$('close-hardware').onclick = () => { showHardware(false); $('open-hardware').focus(); };
+$('close-hardware').onclick = () => { showHardware(false); $('open-more').focus(); };
 $('settings-back').onclick = () => { showPage('chat'); };
 $('settings-search').oninput = () => drawSettingsMenu(toolbox, openSettings);
 $('places').ontoggle = (e) => { if (e.newState === 'open') { drawPlaces(); checkChromes().catch(() => {}); } };
@@ -1106,11 +1214,12 @@ $('computer').onchange = () => {
   if ($('computer').value === 'link') { location.href = `${hub.link}/#choose`; return; } // the shared address is where one can choose between them
   if ($('computer').value) enter($('computer').value);
 };
-$('profile-menu').onclick = (e) => {
+for (const menu of [$('more-menu'), $('profile-menu')]) menu.onclick = (e) => {
   const row = e.target.closest('button');
-  $('profile-menu').hidePopover();
+  menu.hidePopover();
   if (row?.dataset.open) enterSettings(row.dataset.open);
 };
+for (const b of document.querySelectorAll('[data-page]')) b.onclick = () => openPage(b.dataset.page);
 $('sign-out').onclick = attempt(toolbox.signOut);
 $('load-ollama').onclick = attempt(loadOllama);
 $('thinking').replaceChildren(...thinkingOptions());
@@ -1137,7 +1246,7 @@ $('chat').ondrop = (e) => {
 $('tools').onclick = () => {
   tab.params.tools = !tab.params.tools;
   $('tools').setAttribute('aria-pressed', tab.params.tools);
-  toast(tab.params.tools ? 'The model can now use files, web pages, programs and your mouse. It asks only before it makes, moves or deletes files.' : 'Computer tools are off.');
+  toast(tab.params.tools ? 'The model can now use what is on under Plugins, such as files, web pages, programs and your mouse. It asks only before it makes, moves or deletes files.' : 'Computer tools are off.');
 };
 $('prompt').onkeydown = (e) => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -1158,9 +1267,10 @@ document.addEventListener('keydown', (e) => {
   if (!hub || e.isComposing) return;
   if (e.key === 'Escape' && !e.shiftKey) {
     if (document.body.classList.contains('menu-open')) document.body.classList.remove('menu-open');
-    else if (!document.querySelector(':popover-open:not(#toast):not(#hardware-panel)') && !(CSS.supports('selector(:open)') && document.querySelector('select:open'))) tab.answering?.abort();
+    else if (!$('chat').hidden && !document.querySelector(':popover-open:not(#toast):not(#hardware-panel)') && !(CSS.supports('selector(:open)') && document.querySelector('select:open'))) tab.answering?.abort();
   } else if (e.key === 'Escape') { showPage('chat'); $('prompt').focus(); }
   else if (e.ctrlKey && e.shiftKey && e.code === 'KeyO') { e.preventDefault(); newChat(); }
+  else if (e.ctrlKey && !e.shiftKey && !e.altKey && e.code === 'KeyK' && state && !document.querySelector('dialog[open]')) { e.preventDefault(); openPage('find'); }
   else if (e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && state && !$('chat').hidden && !document.querySelector('dialog[open]')) {
     const t = tabs[/^Digit[1-9]$/.test(e.code) ? e.code.at(-1) - 1 : -1];
     if (t || e.code === 'KeyW') e.preventDefault();
@@ -1170,6 +1280,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 applyLook();
+startCards();
 startGlass();
 try {
   await showApp();

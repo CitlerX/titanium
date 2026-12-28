@@ -2,7 +2,7 @@ import { el } from './markdown.js';
 import { LANGUAGES, NUMBERS, SYSTEM_LIMIT, THINKING } from './params.js';
 
 const $ = (id) => document.getElementById(id);
-const icon = (name) => el('span', { className: 'glyph', innerHTML: `<svg><use href="#i-${name}"/></svg>` });
+export const icon = (name) => el('span', { className: 'glyph', innerHTML: `<svg><use href="#i-${name}"/></svg>` });
 
 export const thinkingOptions = () => Object.entries(THINKING).map(([value, label]) => new Option(label, value));
 
@@ -26,7 +26,7 @@ export function paramFields(values, save, prompt = true) {
   ];
 }
 
-const field = (label, hint, control) => el('label', { className: 'field' }, el('span', {}, label, ...(hint ? [el('small', {}, hint)] : [])), control);
+export const field = (label, hint, control) => el('label', { className: 'field' }, el('span', {}, label, ...(hint ? [el('small', {}, hint)] : [])), control);
 // `options` are [value, label] pairs, because an object would move number-like keys first.
 const pick = (options, value, onchange) => {
   const select = el('select', { className: 'pick' }, ...options.map(([v, label]) => new Option(label, v)));
@@ -34,13 +34,13 @@ const pick = (options, value, onchange) => {
   select.onchange = () => onchange(select.value);
   return select;
 };
-const toggle = (on, onchange) => {
+export const toggle = (on, onchange) => {
   const box = el('input', { type: 'checkbox', className: 'switch', checked: on });
   box.setAttribute('role', 'switch');
   box.onchange = () => onchange(box.checked, box);
   return box;
 };
-const note = (text, props = {}) => el('p', { className: 'quiet', ...props }, text);
+export const note = (text, props = {}) => el('p', { className: 'quiet', ...props }, text);
 const card = (...children) => el('section', { className: 'panel' }, ...children);
 const textField = (label, props) => el('label', {}, label, el('input', props));
 
@@ -103,10 +103,12 @@ export function readAloud(text, button) {
   speechSynthesis.speak(speech);
 }
 
-export function notifyDone(title) {
-  if (localStorage.notify !== '1' || !document.hidden || Notification.permission !== 'granted') return;
-  const notice = new Notification('The answer is ready', { body: title, icon: '/icon.svg' });
+// Says whether it was shown.
+export function notifyDone(body, title = 'The answer is ready') {
+  if (localStorage.notify !== '1' || !document.hidden || Notification.permission !== 'granted') return false;
+  const notice = new Notification(title, { body, icon: '/icon.svg' });
   notice.onclick = () => { window.focus(); notice.close(); };
+  return true;
 }
 
 /* Computers */
@@ -194,6 +196,45 @@ async function drawLink(t, box) {
   if (/^(on|connecting)$/.test(link.state)) linkTimer = setTimeout(() => { if (box.checkVisibility()) again().catch(() => {}); }, 3000);
 }
 
+/* Connectors */
+
+const STATES = { off: 'Off', running: 'Running', starting: 'Starting', waiting: 'Starts when the model needs it', problem: 'Does not work' };
+const RIGHTS = 'It runs on this computer with all your rights: it can read, change, delete and send every file you can. Titanium cannot limit it.';
+let connectorTimer;
+async function drawConnectors(t, box) {
+  clearTimeout(connectorTimer);
+  const list = await t.api('GET /api/connectors');
+  const again = () => drawConnectors(t, box);
+  redraw(box, list, () => (list.length ? list.map((c) => {
+    const turn = async (on) => { try { await t.api('POST /api/connectors/on', { id: c.id, on }); } finally { delete box.dataset.drawn; await again(); } };
+    const on = toggle(c.on, t.attempt((v) => turn(v)));
+    on.setAttribute('aria-label', `Use ${c.name}`);
+    on.dataset.key = `on ${c.id}`;
+    const remove = t.button('Remove', async () => {
+      if (!confirm(`Remove ${c.name}? Its settings and secrets are deleted here.`)) return;
+      await t.api(`DELETE /api/connectors?id=${c.id}`);
+      await again();
+    });
+    remove.setAttribute('aria-label', `Remove ${c.name}`);
+    return el('li', {},
+      el('div', { className: 'what' }, el('strong', {}, c.name), el('span', { className: 'quiet' }, `${c.program ? 'Program' : 'Address'} ${c.where}. ${STATES[c.state]}.`),
+        ...(c.error ? [el('span', { className: 'problem' }, c.error)] : []),
+        ...(c.tools.length ? [el('details', {}, el('summary', {}, `${c.tools.length} ${c.tools.length === 1 ? 'tool' : 'tools'}`),
+          el('ul', {}, ...c.tools.map((tool) => el('li', {}, el('div', { className: 'what' }, el('code', {}, tool.name), el('span', { className: 'quiet' }, `${tool.free ? 'Used without asking' : 'Asks first'}. ${tool.description}`))))))] : [])),
+      el('div', { className: 'actions' }, ...(c.state === 'problem' ? [t.button('Try again', () => turn(true))] : []), remove, on));
+  }) : [el('li', { className: 'quiet' }, 'No connectors yet. Add one below.')]));
+  if (list.some((c) => c.state === 'starting')) connectorTimer = setTimeout(() => { if (box.checkVisibility()) again().catch(() => {}); }, 1000);
+}
+
+// Gives false when the person thinks better of it.
+async function addConnectors(t, box, mcpServers) {
+  const programs = Object.entries(mcpServers ?? {}).filter(([, s]) => s?.command);
+  if (programs.length && !confirm(`Start ${programs.map(([name, s]) => `${name} (${[s.command, ...[s.args ?? []].flat()].join(' ').slice(0, 300)})`).join(', ')}?\n\n${RIGHTS} Go on only if you trust who made it.`)) return false;
+  await t.api('POST /api/connectors', { mcpServers });
+  await drawConnectors(t, box);
+  return true;
+}
+
 /* Pages. Each returns the elements to show. `t` is the toolbox from app.js. */
 
 const HOURS = [[5, '5 minutes'], [10, '10 minutes'], [30, '30 minutes'], [60, '1 hour'], [0, 'Until I unload it']];
@@ -216,7 +257,7 @@ const PAGES = {
   )],
 
   keyboard: () => [card(...[
-    ['New chat in a new tab', 'Ctrl + Shift + O'], ['Go to tab 1 to 9', 'Alt + 1 to 9'], ['Close the tab', 'Alt + W'], ['Open a chat in its own tab', 'Ctrl + click'], ['Go to the message field', 'Shift + Esc'], ['Load the chosen model before you write', '/preload'], ['Open settings', 'Ctrl + .'],
+    ['New chat in a new tab', 'Ctrl + Shift + O'], ['Search your chats', 'Ctrl + K'], ['Go to tab 1 to 9', 'Alt + 1 to 9'], ['Close the tab', 'Alt + W'], ['Open a chat in its own tab', 'Ctrl + click'], ['Go to the message field', 'Shift + Esc'], ['Load the chosen model before you write', '/preload'], ['Open settings', 'Ctrl + .'],
     ['Send the message', 'Enter'], ['New line in the message', 'Shift + Enter'], ['Stop the answer', 'Esc'],
   ].map(([what, keys]) => el('div', { className: 'field' }, el('span', {}, what), el('kbd', {}, keys))))],
 
@@ -284,7 +325,7 @@ const PAGES = {
 
   notifications: (t) => {
     if (!window.Notification) return [card(note('This browser cannot show notifications from Titanium.'))];
-    return [card(field('Tell me when an answer is ready', 'Shows a notification if you are in another tab or window.', toggle(localStorage.notify === '1', t.attempt(async (on, box) => {
+    return [card(field('Tell me when an answer is ready', 'Shows a notification if you are in another tab or window. The model can also send you a short notice this way.', toggle(localStorage.notify === '1', t.attempt(async (on, box) => {
       if (on && await Notification.requestPermission() !== 'granted') {
         box.checked = false;
         throw new Error('The browser blocks notifications for this page. Allow them in the address bar first.');
@@ -308,7 +349,7 @@ const PAGES = {
   },
 
   data: (t) => [card(
-    field('Export my chats', 'A JSON file with every chat and message.', el('a', { href: t.at('/api/export'), download: '', className: 'button' }, 'Export')),
+    field('Export my chats', 'A JSON file with every project, chat and message.', el('a', { href: t.at('/api/export'), download: '', className: 'button' }, 'Export')),
     field('Delete all my chats', 'Archived chats too. This cannot be undone.', t.button('Delete all', async () => {
       if (!confirm('Delete all your chats, archived ones too? This cannot be undone.')) return;
       await t.api('DELETE /api/chats');
@@ -327,6 +368,35 @@ const PAGES = {
 
   authentication: (t) => [card(field('Let people create accounts', 'When this is off, only you can add people, under Users.',
     toggle(!!t.state().settings.signups, (on) => t.save({ signups: on ? 1 : 0 }))))],
+
+  tasks: async (t) => {
+    if (!t.state().user.tools) return [card(note('Scheduled tasks are only open on the computer itself or over your own Tailscale network.'))];
+    const tasks = await t.api('GET /api/tasks');
+    const about = card(note('Jobs a model does by itself, while Titanium is running. To make one, turn on computer tools in a chat and ask, for example: “Every weekday at 8, tell me which files in my Downloads folder are new.” Each run gets a chat of its own. Nobody is there to say yes, so a task cannot make, move or delete files, but it can change text inside them.'));
+    const again = () => t.reopen('tasks');
+    const time = (ms) => new Date(ms).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    if (tasks.some((k) => k.running || k.waiting)) setTimeout(() => { if (!$('settings').hidden && $('settings').dataset.page === 'tasks') again().catch(() => {}); }, 4000);
+    if (!tasks.length) return [about];
+    return [about, el('ul', { className: 'panel rows' }, ...tasks.map((k) => {
+      const now = k.running ? 'Running now' : k.off ? 'Scheduled tasks are turned off under Plugins, so it does not run' : k.waiting ? 'Waiting until nobody uses a model' : k.paused ? 'Paused' : k.next === null ? 'Done' : `Next ${time(k.next)}`;
+      const act = (label, action) => {
+        const b = t.button(label, action);
+        b.setAttribute('aria-label', `${label}: ${k.name}`);
+        return b;
+      };
+      return el('li', {}, el('div', { className: 'what' }, el('strong', {}, k.name), el('span', { className: 'quiet' }, `${k.when}. ${now}.${k.last ? ` Last run ${time(k.last)}.` : ''} Model: ${k.model.replace(/^ollama\//, '')}`),
+        el('details', {}, el('summary', {}, 'The job'), el('p', {}, k.job))),
+      el('div', { className: 'actions' },
+        ...(k.chat ? [act('Open last chat', async () => { await t.chatsChanged(); await t.openChat(k.chat); })] : []),
+        ...(k.running || k.waiting ? [] : [act('Run now', async () => { await t.api(`POST /api/tasks/run?id=${k.id}`); await again(); })]),
+        ...(k.next === null ? [] : [act(k.paused ? 'Go on' : 'Pause', async () => { await t.api(`POST /api/tasks/pause?id=${k.id}`, { paused: !k.paused }); await again(); })]),
+        act('Delete', async () => {
+          if (!confirm(`Delete the task “${k.name}”? Its chats stay.`)) return;
+          await t.api(`DELETE /api/tasks?id=${k.id}`);
+          await again();
+        })));
+    }))];
+  },
 
   users: async (t) => {
     const users = await t.api('GET /api/users');
@@ -398,6 +468,39 @@ const PAGES = {
   database: () => [card(field('Back up', 'One file with all accounts, chats and settings of everyone on this computer. Keep it private. Models are not included.',
     el('a', { href: '/api/backup', download: '', className: 'button' }, 'Download backup')))],
 
+  connectors: async (t) => {
+    const list = el('ul', { className: 'panel rows' });
+    await drawConnectors(t, list);
+    const area = (label, hint, props) => el('label', { className: 'prompt-field' }, el('span', {}, label, el('small', {}, hint)), el('textarea', { rows: 2, spellcheck: false, autocomplete: 'off', ...props }));
+    const program = [el('p', {}, RIGHTS), textField('Program', { name: 'command', required: true, autocomplete: 'off', spellcheck: false, placeholder: 'npx' }),
+      area('Arguments', 'One on each line.', { name: 'args', placeholder: '-y\nname-of-the-package' }),
+      area('Environment', 'One on each line, such as API_KEY=secret.', { name: 'env' })];
+    const address = [textField('Address', { name: 'url', type: 'url', required: true, autocomplete: 'off', placeholder: 'https://' }),
+      textField('Secret header, if it needs one', { name: 'header', autocomplete: 'off', spellcheck: false, value: 'Authorization' }),
+      textField('Its value', { name: 'secret', type: 'password', autocomplete: 'off', placeholder: 'Bearer ...' }),
+      note('What the model gives a tool is sent to this address. Titanium cannot sign in on a web page for you (OAuth), so servers that need that do not work.')];
+    const parts = { program: el('fieldset', {}, ...program), address: el('fieldset', { hidden: true, disabled: true }, ...address) };
+    const kind = pick([['program', 'A program on this computer'], ['address', 'An address']], 'program', (v) => { for (const [k, part] of Object.entries(parts)) part.hidden = part.disabled = k !== v; });
+    const rows = (text) => text.split('\n').map((r) => r.replace(/\r$/, '')).filter((r) => r.trim());
+    const form = el('form', {}, textField('Name', { name: 'name', required: true, maxLength: 24, autocomplete: 'off', placeholder: 'notes' }), field('Kind', '', kind), ...Object.values(parts), el('button', {}, 'Add connector'));
+    form.onsubmit = t.attempt(async () => {
+      const f = Object.fromEntries(new FormData(form));
+      const env = rows(f.env ?? '').map((r) => /^\s*([^=]+?)\s*=(.*)$/.exec(r));
+      if (env.includes(null)) throw new Error('Write the environment as NAME=value, one on each line.');
+      const server = f.url ? { url: f.url, headers: f.secret ? { [f.header.trim()]: f.secret } : {} }
+        : { command: f.command, args: rows(f.args), env: Object.fromEntries(env.map(([, k, v]) => [k, v])) };
+      if (await addConnectors(t, list, Object.fromEntries([[f.name, server]]))) { form.reset(); kind.value = 'program'; kind.onchange(); }
+    });
+    const paste = el('form', {}, area('Settings as JSON', 'The text with "mcpServers" that the maker of a connector gives. Programs in it run with all your rights.', { name: 'json', rows: 5, required: true, placeholder: '{"mcpServers": {"notes": {"command": "npx", "args": ["-y", "name-of-the-package"]}}}' }), el('button', {}, 'Add'));
+    paste.onsubmit = t.attempt(async () => {
+      let given;
+      try { given = JSON.parse(paste.elements.json.value); } catch { throw new Error('This is not valid JSON. Copy all of it, with the first { and the last }.'); }
+      if (await addConnectors(t, list, given?.mcpServers)) paste.reset();
+    });
+    return [card(note('Connectors give the model more tools, from programs and services that speak MCP (Model Context Protocol). They work when Computer tools is on in a chat. A tool that says it only reads is used without asking; Titanium cannot check that it is true. Every other tool asks you each time.')),
+      list, card(el('h2', {}, 'Add a connector'), form), card(el('h2', {}, 'Paste settings'), paste)];
+  },
+
   connections: (t) => {
     const { user, settings, models } = t.state();
     const cards = [];
@@ -422,23 +525,59 @@ const PAGES = {
       }))));
     return cards;
   },
+
+  skills: async (t) => {
+    const skills = await t.api('GET /api/skills');
+    const form = (skill) => {
+      const name = el('input', { name: 'name', required: true, maxLength: 60, pattern: '[a-z0-9]+(-[a-z0-9]+)*', title: 'Lower case letters, numbers and single hyphens, such as weekly-report', autocomplete: 'off', placeholder: 'weekly-report', value: skill?.name ?? '', readOnly: !!skill });
+      const text = el('textarea', { name: 'text', required: true, rows: 6, maxLength: 18_000, value: skill?.text ?? '' });
+      const box = el('form', {}, el('label', {}, 'Name', name),
+        el('label', { className: 'prompt-field' }, 'What it is for, and when to use it', el('input', { name: 'description', required: true, maxLength: 300, autocomplete: 'off', placeholder: 'Writes my weekly report. Use it when I ask for a report.', value: skill?.description ?? '' })),
+        el('label', { className: 'prompt-field' }, 'Instructions', text), el('div', { className: 'actions' }, el('button', {}, skill ? 'Save changes' : 'Add skill')));
+      box.onsubmit = t.attempt(async () => {
+        const values = Object.fromEntries(new FormData(box));
+        if (!skill && skills.some((s) => s.name === values.name)) throw new Error('There is already a skill with that name. Change that one, or choose another name.');
+        await t.api('POST /api/skills', values);
+        await t.reopen('skills');
+        t.toast('Skill saved.');
+      });
+      return box;
+    };
+    return [
+      ...(skills.length ? [el('ul', { className: 'panel rows' }, ...skills.map((s) => {
+        const change = form(s);
+        change.hidden = true;
+        const edit = t.button('Change', () => { change.hidden = !change.hidden; edit.setAttribute('aria-expanded', !change.hidden); });
+        edit.setAttribute('aria-expanded', false);
+        edit.setAttribute('aria-label', `Change ${s.name}`);
+        const remove = t.button('Delete', async () => {
+          if (!confirm(`Delete the skill ${s.name} and everything in its folder? This cannot be undone.`)) return;
+          await t.api(`DELETE /api/skills?name=${encodeURIComponent(s.name)}`);
+          await t.reopen('skills');
+        });
+        remove.setAttribute('aria-label', `Delete ${s.name}`);
+        return el('li', {}, el('div', { className: 'what' }, el('strong', {}, s.name), el('span', { className: 'quiet' }, s.description)), el('div', { className: 'actions' }, edit, remove), change);
+      }))] : []),
+      card(el('h2', {}, 'Add a skill'), note('A skill is a set of instructions for one kind of job. With computer tools on, the model sees the names and reads the instructions when a job fits.'), form()),
+    ];
+  },
 };
 
 const MENU = {
   Personal: { preferences: 'Preferences', keyboard: 'Keyboard', audio: 'Audio', profile: 'Profile', computers: 'Computers', personalization: 'Personalization', notifications: 'Notifications' },
   Data: { archived: 'Archived chats', data: 'Data controls', usage: 'Usage' },
-  System: { general: 'General', authentication: 'Authentication', users: 'Users', phone: 'Phone access', analytics: 'Analytics', database: 'Database' },
-  AI: { connections: 'Connections', models: 'Models' },
+  System: { general: 'General', tasks: 'Scheduled tasks', authentication: 'Authentication', users: 'Users', phone: 'Phone access', analytics: 'Analytics', database: 'Database' },
+  AI: { connections: 'Connections', connectors: 'Connectors', skills: 'Skills', models: 'Models' },
 };
 // These work without an open computer.
 const ANYWHERE = ['preferences', 'keyboard', 'profile', 'computers', 'notifications'];
-const WORDS = { computers: 'connect shared link code pc remove offline chrome browser', preferences: 'theme dark light text size tour help', audio: 'voice read aloud speech microphone whisper dictation language', profile: 'name password sign out', personalization: 'thinking system prompt temperature memory remember forget', data: 'export delete', general: 'context length memory', authentication: 'sign up accounts', phone: 'tailscale mobile remote internet public funnel', database: 'backup', connections: 'ollama api key openai' };
+const WORDS = { computers: 'connect shared link code pc remove offline chrome browser', preferences: 'theme dark light text size tour help', audio: 'voice read aloud speech microphone whisper dictation language', profile: 'name password sign out', personalization: 'thinking system prompt temperature memory remember forget', data: 'export delete', general: 'context length memory', authentication: 'sign up accounts', phone: 'tailscale mobile remote internet public funnel', database: 'backup', tasks: 'schedule daily repeat time automatic', connections: 'ollama api key openai', connectors: 'mcp server tools program plugin', skills: 'instructions jobs tools' };
 
 export function drawSettingsMenu(t, open) {
   const search = $('settings-search').value.trim().toLowerCase();
   $('settings-menu').replaceChildren(...Object.entries(MENU).flatMap(([group, pages]) => {
     if (group === 'System' && !(t.state() && t.hubAdmin())) return [];
-    const usable = (id) => ANYWHERE.includes(id) || (t.state() && (id !== 'connections' || t.here()));
+    const usable = (id) => ANYWHERE.includes(id) || (t.state() && (id !== 'connections' || t.here()) && (id !== 'connectors' || (t.here() && t.state().user.tools)) && (id !== 'skills' || t.state().user.tools));
     const hits = Object.entries(pages).filter(([id, label]) => usable(id) && `${label} ${WORDS[id] ?? ''}`.toLowerCase().includes(search));
     return hits.length ? [el('h2', {}, group), ...hits.map(([id, label]) => {
       const row = el('button', { type: 'button', className: 'row' }, icon(id), label);

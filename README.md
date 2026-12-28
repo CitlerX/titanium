@@ -104,20 +104,48 @@ The model can run on one computer and use Chrome on another, so the web pages do
 1. On the computer with Chrome, open Settings, Computers and turn on “Let models use Chrome on this computer”.
 2. Press the computer button beside the message field. Choose where the model runs, and where it may use Chrome.
 
-It is a separate Chrome window with its own profile in `data/chrome`, without your sign-ins, bookmarks and history. The model opens pages, clicks and types without asking. It cannot type into password fields, download files, or open pages on your own network. Chrome closes after ten minutes without use. Keep the page with the chat open while the model works: it carries the steps between the two computers.
+It is a separate Chrome window with its own profile in `data/chrome`, without your sign-ins, bookmarks and history. The model opens pages and tabs, clicks and types without asking. A model that can see can also get a picture of the page. It cannot type into password fields, download files, or open pages on your own network. Chrome closes after ten minutes without use. Keep the page with the chat open while the model works: it carries the steps between the two computers.
 
 A web page can try to trick a model into clicking something or sending text from your chat and files to a stranger. Press Stop if it does something you did not ask for, and leave Computer tools off when you do not need them together with Chrome. You need a model that can use tools, and very small ones often fail.
 
+## Questions from the model
+
+A model that can use tools may ask you something before it answers, when your message can mean several things or a choice is yours. It asks up to four questions at a time. Pick an answer, write your own, or press Skip to let it choose. Your answers stay in the chat. This works in every chat, also on your phone. A model that runs from the disk only asks when Computer tools are on, because reading about the tool makes it slower.
+
 ## Let the model use your computer
 
-The screen button next to the microphone lets the model work with files, web pages, programs, the mouse and the keyboard, and make new tools for itself. It asks before it makes, moves or deletes files, before each use of a tool it made itself for changing files, and before commands that are not known to leave files alone. It also asks before it changes Titanium's own program or a script. Everything else happens without asking, also changes inside other text files, clicks and typing. A click or typed text can delete files in another program, and Titanium cannot tell. Read a command or a new tool before you allow it: it runs with all your rights.
+The screen button next to the microphone lets the model work with files, web pages, programs, the mouse and the keyboard, and make new tools for itself. It asks before it makes, moves or deletes files, before each use of a tool it made itself for changing files, and before commands that are not known to leave files alone. It also asks before it changes Titanium's own program or a script. Everything else happens without asking, also changes inside other text files, clicks and typing. It asks before it drags something in a file window, because that moves files. A click or typed text can delete files in another program, and Titanium cannot tell. Read a command or a new tool before you allow it: it runs with all your rights.
 
+- Plugins in the menu shows everything a model can do, whether it asks first, and a switch for each part. A switch applies to the whole computer: to every chat, helper and scheduled task.
 - Only the admin can use this, on the computer itself or over your own Tailscale network. It is off on the public address and through a shared link.
-- It can find and search files, read, change, move and delete them, look at pictures and the screen, use the mouse and keyboard, run PowerShell, show a plan, ask you a question, and remember facts for later chats. You can remove those facts under Settings, Personalization. If a tool is missing, it can write one.
+- It can find and search files, read, change, move and delete them, look at pictures and the screen, use the mouse, keyboard and clipboard, run PowerShell, show a plan, find things in your own earlier chats, and remember facts for later chats. You can remove those facts under Settings, Personalization. If a tool is missing, it can write one.
+- It can show a page it made in the chat, such as a chart, a drawing, a small app or a game, and pictures, sound, videos and text files from this computer. A page is shut in: it cannot reach Titanium, your files, your network or the internet. A page you save to a file is an ordinary web page: it loads nothing from other addresses, but its links work. A page stays with its chat. A file has to be shown again after Titanium has been restarted.
 - It cannot open Titanium's own data, folders on other computers, or web pages on your home network, and it cannot type in a terminal window.
-- It searches the web through Chrome, so choose a computer for Chrome too if you want that.
-- Deleted files go to the recycle bin. The previous version of a changed file is kept in `data/undo`, and new tools are in `data/tools`.
+- It can search the web without Chrome, but the search engine often wants proof that a person is searching. Choose a computer for Chrome too, and it can search there.
+- It reads Word, Excel, PowerPoint, PDF and notebook files, and makes the first four, without Office installed. It cannot read scanned or protected PDFs. A PDF it makes has only the letters of Western Europe, and formulas in a new Excel file get their results when you open it in Excel.
+- Deleted files go to the recycle bin. The previous version of a changed file is kept in `data/undo` for 30 days, and the model can put it back. New tools are in `data/tools`.
+- It can start commands that go on in the background, up to 5 at a time. They stop when Titanium stops, or when you ask the model to stop them. Pressing Stop does not stop them.
 - The screen, mouse and keyboard tools need Windows. The model gets the buttons, fields and text of the window in front from Windows itself, and picks a number instead of guessing a place. In windows that do not tell what is in them, such as most games, it has to go by the picture, which needs an Ollama model that can see and is less exact.
+
+### Helpers and scheduled tasks
+
+- For work that needs much reading, the model can give up to 4 jobs to helpers. A helper is a separate conversation with the same model that can only read, and returns only its answer. Helpers that work at the same time share the context length.
+- Ask for a job at a set time, such as “every weekday at 8, tell me what is new in my Downloads folder”. It can run once, every 15 minutes or more, every day, or Monday to Friday. You confirm the plan once, and see it under Settings, Scheduled tasks, where you can run, pause and delete it.
+- Tasks run only while Titanium is running, one at a time, and wait until nobody uses a model. If the computer was off, a missed task runs once afterwards. Nobody is there to say yes, so everything that needs permission is refused. It can still change text inside files. A task does not use Chrome, the mouse or the keyboard. Each run is a chat of its own. For tasks that repeat every few minutes, the older chats go to the archive.
+- To leave room in the context, the model sees only the names of seldom used tools, and opens them when it needs them.
+
+### Connectors
+
+Settings, Connectors adds tools from programs and addresses that speak MCP (Model Context Protocol), like the connectors in Claude. Fill in the form, or paste the `{"mcpServers": {...}}` text from the maker. They work in chats where computer tools are on.
+
+- A program runs on your computer with all your rights, and Titanium cannot limit it. Add only what you trust. It starts when the model needs it, and stops after ten minutes without use and when Titanium stops.
+- A tool that says it only reads is used without asking. Every other one asks each time.
+- An address can get a secret header, such as an API key. Servers where you must sign in on a web page (OAuth), and the older SSE kind, do not work.
+- Keys are kept in Titanium's database, so they are also in a backup. They are never shown again.
+
+### Skills
+
+A skill is a set of instructions for one kind of job, such as how you want your weekly report. Add them under Settings, Skills, or ask the model to save one; it asks you first. When computer tools are on, the model sees the name and description of each skill and reads the rest when a job fits. Each is a folder in `data/skills` with a `SKILL.md`, the same as Claude uses, so you can also copy one there. Read a skill from someone else first: the model does what it says.
 
 ### Ask about a code project
 
@@ -138,19 +166,42 @@ Press the picture button beside the message field, paste a picture, or drag it i
 
 The admin can open Hardware in the menu. The panel stays open while you chat, and shows the graphics card, its memory, the processor, the memory and the disk. It counts all programs, not only Titanium. The graphics card is shown for NVIDIA cards.
 
-## Make pictures
+## Make pictures and videos
 
-The admin installs the picture maker once on the Models page (9.4 GB: [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp), Z-Image-Turbo, its text reader and decoder). Linux also needs the `unzip` program. Then choose Make pictures in the model menu, describe the picture and pick a shape. Click a picture to save it. Everything happens on the computer that runs Titanium. While it draws, the chat models leave the graphics card.
+Open Best for this computer in the menu. It lists the models that make pictures and videos, with their size and licence, and recommends one from the memory of your graphics card. The admin downloads the ones they want. They run with [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp), which comes along with the first one. Linux also needs the `unzip` program.
 
-## Make videos
+| Model | Makes | Download | Licence |
+|---|---|---|---|
+| Qwen-Image-2.1 Turbo | Pictures | 13.4 GB | Research use only |
+| FLUX.3 Klein | Pictures | 9.0 GB | Non-commercial, with exceptions |
+| Z-Image-Turbo | Pictures | 9.4 GB | Apache 2.0 |
+| LTX-2.5 | Videos of 5 seconds with sound | 31.8 GB | LTX community licence |
+| FastWan 2.2 | Videos of 5 seconds without sound | 12.9 GB | Apache 2.0 |
 
-Install the video maker on the Models page (12.9 GB: FastWan 2.2 5B, its text reader and decoder). Then choose Make videos in the model menu. A video is 5 seconds long and has no sound.
+Read the licence before you use a model for work. Then choose Make pictures or Make videos in the model menu, describe what you want and pick a shape. Click a picture to save it. Everything happens on the computer that runs Titanium. While it draws, the chat models leave the graphics card.
+
+## Your library
+
+Your library in the menu shows every picture, video and page that models made for you, the newest first, also from archived chats. Save one, open it large, or go to the chat it came from. Something leaves the library when you delete its chat. Things from before this page was added carry the date of the last question in their chat.
+
+## Find the best model for your computer
+
+Titanium gives every model you have the same task, and measures how long it takes and how much graphics memory it uses. For chat models it measures how many tokens a second they write. The results are on the page Best for this computer.
+
+- New models are tried when nobody has asked anything for two minutes and the graphics card is free. A question stops the test, and it starts again later. The admin can turn this off on the page, or press Try.
+- A computer cannot measure beauty. Until you choose, the recommendation follows public rankings from December 2026 and leaves out what is slow on your computer. Compare the pictures and videos on the page, without names, and choose the one you like best. That one is then recommended.
+- For chat it recommends the biggest model that writes at least 10 tokens a second. Bigger is usually cleverer, but not always.
+
+## Projects
+
+A project (Projects in the menu, still a beta) holds chats that belong together, and has instructions the model follows in every one of them. Start a chat there with **New chat in this project**, or move a chat into a project or out of it under Chat controls, beside the message field. The name of the project stands above the message field. If you delete a project, its chats stay as ordinary chats. Through a shared address you can read and use the projects of a computer, but make, change and delete them only on the computer itself.
 
 ## Several chats in tabs
 
 Press **+** at the top to open another chat in a new tab. A chat you click in the list opens in the tab you are looking at, and hold **Ctrl** to give it its own tab. Answers go on in the other tabs, up to 4 at a time, and a dot shows which tabs are working, have a new answer, or need you. The tabs are still there after a reload, but a reload stops answers that are being written.
 
 - Tabs that use the same model can answer at the same time. With different models, one may wait for the other.
+- Search in the menu, or **Ctrl + K**, finds the chats that have all your words in the title or in one message, archived ones too. Enter opens the first one.
 - There is one Chrome, so tabs take turns with it. The screen, mouse and keyboard are also shared: let only one tab at a time work with them.
 
 ## Long chats

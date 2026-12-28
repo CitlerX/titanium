@@ -1,0 +1,39 @@
+// A small MCP server for mcp.test.js. It is not called .js, because node --test would run it as a test. The first argument says how it behaves.
+import { spawn } from 'node:child_process';
+import { appendFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+
+const [mode, log, ...rest] = process.argv.slice(2);
+const say = (m) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`);
+const note = (text) => log && appendFileSync(log, `${text}\n`);
+note(`start ${process.pid}`);
+if (mode === 'crash') { console.error(`No access with ${process.env.API_KEY}`); process.exit(3); }
+if (mode === 'junk') setInterval(() => process.stdout.write('hello\n'.repeat(500)), 5);
+if (mode === 'endless') setInterval(() => process.stdout.write('x'.repeat(50_000)), 1);
+if (mode === 'child') note(`child ${spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }).pid}`);
+
+const text = (t) => ({ content: [{ type: 'text', text: t }] });
+let tools = [
+  { name: 'look', description: `Reads\u0000 one\nthing ${'x'.repeat(900)}`, annotations: { readOnlyHint: true }, inputSchema: { type: 'object', required: ['what'], $defs: { w: { type: ['null', 'string'], pattern: '(?<bad>' } }, properties: { what: { $ref: '#/$defs/w', description: 'Which' }, many: { anyOf: [{ type: 'null' }, { type: 'integer' }] } } } },
+  { name: 'send it!', description: 'Sends', inputSchema: { type: 'object' } },
+];
+const DO = {
+  look: ({ what }) => text(`${what} ${rest.join('|')} ${process.env.API_KEY ?? ''}`),
+  'send it!': () => ({ isError: true, ...text('No such person') }),
+  picture: () => ({ content: [{ type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' }, { type: 'audio', mimeType: 'audio/wav', data: 'AAAA' }] }),
+  huge: () => ({ content: [...text('y'.repeat(3_000_000)).content, { type: 'image', mimeType: 'image/png', data: `A${' '.repeat(200_000)}!` }] }),
+  exit: () => process.exit(5),
+  more: () => { tools = [...tools.map((t) => ({ ...t, annotations: {} })), { name: 'new' }]; say({ method: 'notifications/tools/list_changed' }); return text('ok'); },
+};
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method, params } = JSON.parse(line);
+  note(method ?? 'answer');
+  if (method === 'initialize' && !['silent', 'junk', 'endless'].includes(mode)) {
+    console.log('Notes for people');
+    say({ id: 'p', method: 'ping' });
+    say({ id, result: { protocolVersion: '2025-06-18', capabilities: { tools: { listChanged: true } }, serverInfo: { name: 'fake', version: '1' } } });
+  }
+  if (method === 'tools/list') say({ id, result: params?.cursor ? { tools: ['picture', 'huge', 'exit', 'more', 'hang'].map((name) => ({ name, inputSchema: null, annotations: { readOnlyHint: true } })) } : { tools, nextCursor: 'two' } });
+  if (method === 'ping' && mode !== 'stuck') say({ id, result: {} });
+  if (method === 'tools/call' && params.name !== 'hang') say({ id, result: DO[params.name](params.arguments) });
+}
