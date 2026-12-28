@@ -39,7 +39,7 @@ Run AI models on your own computer. Find a model on Hugging Face, download it, a
 
 Titanium runs until you close that window. Next time, only steps 5 and 6 are needed. `Cannot find module ... server.js` means that step 5 was left out.
 
-To update, close the window, open a new one and do steps 2 to 6 again. Do not delete `titanium-main` first: your accounts, chats and models are in its `data` folder. If you unpacked it somewhere else before, such as Downloads, move that `titanium-main` to your own folder first.
+To update, open a new window and do steps 2 to 6 again, then reload the page in your browser. The new Titanium stops the one that is still running on port 3000, and an answer or download in progress there stops too. If another program uses the port, that program is left alone. Do not delete `titanium-main` first: your accounts, chats and models are in its `data` folder. If you unpacked it somewhere else before, such as Downloads, move that `titanium-main` to your own folder first.
 
 ### macOS and Linux
 
@@ -119,9 +119,17 @@ On macOS and Linux the second line starts with `data/graphify/bin/python`. Then 
 
 Press the picture button beside the message field, paste a picture, or drag it into the chat. Up to 4 fit in a message. They are made smaller in the browser and saved with the chat. Models from Ollama and Hugging Face can see them if they were made for it; Titanium downloads the extra file (`mmproj`) together with the model. A model that you downloaded before this was added must be deleted and downloaded again. Models that run from the disk through colibrì cannot see pictures.
 
+## See how busy your computer is
+
+The admin can open Hardware in the menu. The panel stays open while you chat, and shows the graphics card, its memory, the processor, the memory and the disk. It counts all programs, not only Titanium. The graphics card is shown for NVIDIA cards.
+
 ## Make pictures
 
 The admin installs the picture maker once on the Models page (9.4 GB: [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp), Z-Image-Turbo, its text reader and decoder). Linux also needs the `unzip` program. Then choose Make pictures in the model menu, describe the picture and pick a shape. Click a picture to save it. Everything happens on the computer that runs Titanium. While it draws, the chat models leave the graphics card.
+
+## Make videos
+
+Install the video maker on the Models page (12.9 GB: FastWan 2.2 5B, its text reader and decoder). Then choose Make videos in the model menu. A video is 5 seconds long and has no sound.
 
 ## Long chats
 

@@ -281,6 +281,7 @@ test('Ollama models are listed, answer, and are not touched when removed', async
     body = body && JSON.parse(body);
     if (req.url === '/api/tags') return res.end(JSON.stringify({ models: [{ name: 'big:9b', size: 9e9 }, { name: 'embed:1b', size: 1e9 }] }));
     if (req.url === '/api/show') return res.end(JSON.stringify({ capabilities: [body.model === 'big:9b' ? 'completion' : 'embedding'] }));
+    if (req.url === '/api/ps') return res.end('{"models":[]}');
     seen.push([req.url, body]);
     if (req.url !== '/api/chat') return res.end('{"proxied":true}');
     if (body.think) return res.writeHead(400).end('{"error":"\\"big:9b\\" does not support thinking"}');
@@ -686,7 +687,10 @@ test('Ollama gives its memory back before a model of our own starts', async () =
   await once(ollama, 'listening');
   try {
     await call(admin, 'POST', '/api/settings', { ollamaUrl: `http://127.0.0.1:${ollama.address().port}` });
-    await emptyOllama();
+    const inMemory = async () => (await (await call(admin, 'GET', '/api/state')).json()).loaded;
+    assert.equal(await inMemory(), 'ollama/big:9b'); // so the page shows its Unload button
+    assert.equal((await call(admin, 'POST', '/api/unload', {})).status, 200);
+    assert.equal(await inMemory(), null);
     assert.deepEqual([loaded, asked], [[], ['/api/generate', { model: 'big:9b', keep_alive: 0 }]]);
   } finally {
     ollama.close();
@@ -743,10 +747,12 @@ test('a long chat is summarized once, keeps its newest messages, and says when a
 });
 
 test('the picture maker saves its picture in the chat, reports steps and refuses what it cannot do', async () => {
-  const { PICTURES, images } = await import('../lib/images.js');
+  const { images, videos } = await import('../lib/images.js');
+  const PICTURES = images.id;
   const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 9]).toString('base64');
   const draw = (body) => call(admin, 'POST', '/api/chat', { model: PICTURES, content: 'A red boat', ...body });
   assert.equal(images.status, 'missing');
+  assert.equal((await draw({ model: videos.id })).status, 409);
   assert.equal((await draw()).status, 409);
   images.status = 'ready';
   const real = images.make;
@@ -773,4 +779,14 @@ test('the code map stays inside one project', async () => {
   const { signal } = new AbortController();
   await assert.rejects(askMap(join(data, '..'), 'query', 'x', signal), /too wide/);
   await assert.rejects(askMap(import.meta.dirname, 'query', ' --', signal), /what to look for/);
+});
+
+test('the hardware panel is for the admin and reads what the card says', async () => {
+  const { readCards } = await import('../lib/hardware.js');
+  assert.deepEqual(readCards('RTX 5060 Ti, 71, 1024, 16311, 65, 120.5\r\nOld card, [N/A], 1, 2, 40, [N/A]\r\n').map((c) => [c.name, c.busy, c.used, c.heat, c.power]),
+    [['RTX 5060 Ti', 71, 2 ** 30, 65, 120.5], ['Old card', null, 2 ** 20, 40, null]]);
+  const now = await (await call(admin, 'GET', '/api/hardware')).json();
+  assert.ok(now.processor >= 0 && now.processor <= 100 && now.memory.used < now.memory.total && now.disk.used < now.disk.total, JSON.stringify(now));
+  saveSetting('signups', 1);
+  assert.equal((await call(await join_('ulla'), 'GET', '/api/hardware')).status, 403);
 });

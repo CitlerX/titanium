@@ -67,6 +67,7 @@
       <div class="side-view" id="side-main">
         <button class="row" id="new-chat" data-computer><svg><use href="#i-new"/></svg>New chat</button>
         <button class="row" id="open-models" data-computer><svg><use href="#i-models"/></svg>Models</button>
+        <button class="row" id="open-hardware" aria-expanded="false" aria-controls="hardware-panel" hidden><svg><use href="#i-analytics"/></svg>Hardware</button>
         <ul id="chats" aria-label="Chats"></ul>
         <button class="row" id="profile-button" popovertarget="profile-menu"><svg><use href="#i-profile"/></svg><span id="account-name"></span></button>
       </div>
@@ -76,6 +77,10 @@
         <div id="settings-menu"></div>
       </div>
     </nav>
+    <section class="glass" id="hardware-panel" popover="manual" aria-labelledby="hardware-title">
+      <div class="title-line"><h2 id="hardware-title">Hardware</h2><button class="small" id="close-hardware">Close</button></div>
+      <div id="meters"></div>
+    </section>
     <div class="glass" id="profile-menu" popover aria-label="Account menu">
       <button class="row" data-open="archived" data-computer><svg><use href="#i-archived"/></svg>Archived chats</button>
       <button class="row" data-open="phone" data-admin><svg><use href="#i-phone"/></svg>Phone access</button>
@@ -131,6 +136,7 @@
         <section id="engine" class="panel" hidden></section>
         <section id="local"></section>
         <section id="images" class="panel" hidden></section>
+        <section id="videos" class="panel" hidden></section>
         <section id="ollama" class="panel" hidden>
           <p>Do you have models in Ollama? Use them here without copying or downloading.</p>
           <button id="load-ollama">Load models from Ollama</button>

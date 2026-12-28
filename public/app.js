@@ -6,6 +6,9 @@ import { applyLook, connectCard, drawComputers, drawSettingsMenu, drawSettingsPa
 import { tour } from './tour.js';
 
 const $ = (id) => document.getElementById(id);
+// Memory and disks the way Windows and the shops count them: 16 GB is 16 x 1024 x 1024 x 1024 bytes. Files are counted as on Hugging Face.
+const room = (bytes) => bytes / 2 ** 30;
+const whole = (bytes) => `${Math.round(room(bytes))} GB`;
 const size = (bytes) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`);
 const count = new Intl.NumberFormat('en', { notation: 'compact' });
 
@@ -284,7 +287,7 @@ async function refresh() {
     if (started === visit && !state) drawPlace(e.message);
     throw e;
   } finally {
-    const busy = state && current()?.online && (state.engine.status === 'installing' || state.speech.status === 'installing' || state.images?.status === 'installing' || state.loading || state.models.some((m) => /downloading|verifying/.test(m.status)));
+    const busy = state && current()?.online && (state.engine.status === 'installing' || state.speech.status === 'installing' || Object.keys(MAKERS).some((k) => state[k]?.status === 'installing') || state.loading || state.models.some((m) => /downloading|verifying/.test(m.status)));
     if (started === visit) {
       clearTimeout(pollTimer);
       pollTimer = setTimeout(() => refresh().catch(() => {}), busy ? 700 : state ? 10_000 : 3000);
@@ -319,23 +322,24 @@ function drawState() {
   document.body.dataset.heat = answering || state.loading ? 'hot' : state.loaded ? 'warm' : 'cold';
 
   const select = $('model');
-  const canDraw = state.images?.status === 'ready'; // a computer with an older Titanium does not say
-  const ids = [...ready.map((m) => m.id), canDraw].join();
+  const ids = [...ready.map((m) => m.id), ...readyMakers()].join();
   if (select.dataset.ids !== ids || !select.options.length) {
     const wanted = select.value || localStorage.model;
     select.dataset.ids = ids;
-    select.replaceChildren(...(ready.length ? ready.map((m) => new Option(m.id.split('/')[1] + (m.ollama ? ' (Ollama)' : ''), m.id)) : [new Option('No models yet', '')]), ...(canDraw ? [new Option('Make pictures (Z-Image-Turbo)', state.images.id)] : []));
+    select.replaceChildren(...(ready.length ? ready.map((m) => new Option(m.id.split('/')[1] + (m.ollama ? ' (Ollama)' : ''), m.id)) : [new Option('No models yet', '')]), ...readyMakers().map((k) => new Option(MAKERS[k].option, state[k].id)));
     if ([...select.options].some((o) => o.value === wanted)) select.value = wanted;
   }
   drawMode();
+  $('open-hardware').hidden = !hubAdmin();
+  if (localStorage.hardware && hubAdmin() && !$('hardware-panel').matches(':popover-open') && matchMedia('(min-width: 761px)').matches) showHardware(true); // it was open last time
   $('unload').hidden = !admin || !state.loaded || !!answering;
 
   $('ollama').hidden = !hubAdmin() || state.models.some((m) => m.ollama);
   const gpu = state.gpus[0];
-  $('hardware').textContent = `${place === 'here' ? 'This computer' : placeName()} has ${size(state.memory)} of memory${gpu ? ` and ${gpu.name} with ${size(gpu.memory)}` : ''}.`;
+  $('hardware').textContent = `${place === 'here' ? 'This computer' : placeName()} has ${whole(state.memory)} of memory${gpu ? ` and ${gpu.name} with ${whole(gpu.memory)}` : ''}.`;
 
   drawSpeech(toolbox);
-  drawImages(state.images);
+  Object.keys(MAKERS).forEach(drawMaker);
 
   const engine = $('engine');
   engine.hidden = state.engine.status === 'ready';
@@ -366,24 +370,69 @@ function drawState() {
 }
 
 // Pictures need a description and a shape; thinking and added pictures do nothing there.
-const drawing = () => !!state?.images && $('model').value === state.images.id;
+const MAKERS = {
+  images: { title: 'Make pictures', option: 'Make pictures (Z-Image-Turbo)', what: 'picture', about: 'Z-Image-Turbo makes pictures from words', needs: 8 },
+  videos: { title: 'Make videos', option: 'Make videos (FastWan 2.2)', what: 'video', about: 'FastWan 2.2 makes videos of 5 seconds, without sound, from words', needs: 12 },
+};
+const readyMakers = () => Object.keys(MAKERS).filter((k) => state?.[k]?.status === 'ready'); // a computer with an older Titanium does not say
+const drawing = () => readyMakers().find((k) => $('model').value === state[k].id);
 function drawMode() {
   const on = drawing();
-  $('think').hidden = $('add-picture').hidden = on;
+  $('think').hidden = $('add-picture').hidden = !!on;
   $('shaping').hidden = !on;
-  $('tools').hidden = on || !state?.user.tools;
-  $('prompt').placeholder = on ? 'Describe a picture' : 'Write a message';
+  $('tools').hidden = !!on || !state?.user.tools;
+  $('prompt').placeholder = on ? `Describe a ${MAKERS[on].what}` : 'Write a message';
 }
-function drawImages(maker) {
-  const box = $('images');
+function drawMaker(key) {
+  const maker = state[key];
+  const { title, what, about, needs } = MAKERS[key];
+  const box = $(key);
   box.hidden = !maker || maker.status === 'ready';
   const now = JSON.stringify([maker, hubAdmin()]);
   if (box.hidden || box.dataset.drawn === now) return;
   box.dataset.drawn = now;
-  box.replaceChildren(el('h2', {}, 'Make pictures'), ...(maker.status === 'installing'
-    ? [el('p', {}, `Downloading ${size(maker.done)} of ${size(maker.total)}`), progress('Picture maker', maker.done, maker.total)]
-    : [el('p', {}, maker.error ?? `Z-Image-Turbo makes pictures from words on this computer. The download is ${size(maker.total)} from GitHub and Hugging Face, and it works best with 8 GB of graphics memory or more.`),
-      hubAdmin() ? button('Install picture maker', act('POST /api/images')) : el('p', {}, place === 'here' ? 'Ask the admin to install it.' : `Install it in Titanium on ${placeName()}.`)]));
+  box.replaceChildren(el('h2', {}, title), ...(maker.status === 'installing'
+    ? [el('p', {}, `Downloading ${size(maker.done)} of ${size(maker.total)}`), progress(title, maker.done, maker.total)]
+    : [el('p', {}, maker.error ?? `${about} on this computer. The download is ${size(maker.total)} from GitHub and Hugging Face, and it works best with ${needs} GB of graphics memory or more.`),
+      hubAdmin() ? button(`Install ${what} maker`, act(`POST /api/${key}`)) : el('p', {}, place === 'here' ? 'Ask the admin to install it.' : `Install it in Titanium on ${placeName()}.`)]));
+}
+
+/* Hardware: how busy the computer is, in a panel that stays open while you chat */
+
+let meterTimer;
+function meter(name, percent, value, note) {
+  const bar = progress(name, percent, 100);
+  bar.setAttribute('aria-valuetext', value);
+  return el('div', { className: 'meter' }, el('div', {}, el('span', {}, name), el('span', { className: 'value' }, value)), bar, ...(note ? [el('span', { className: 'quiet' }, note)] : []));
+}
+const share = (name, { used, total }, note) => meter(name, 100 * used / total, `${room(used).toFixed(1)} of ${whole(total)}`, note);
+async function drawHardware() {
+  clearTimeout(meterTimer);
+  const panel = $('hardware-panel');
+  if (!panel.matches(':popover-open')) return;
+  if (!hubAdmin()) return showHardware(false); // another computer was chosen, or the admin role was taken away
+  try {
+    const now = document.hidden ? null : await api('GET /api/hardware');
+    if (now) {
+      const loaded = state?.loaded;
+      $('meters').replaceChildren(
+        ...now.gpus.flatMap((g) => [
+          meter('Graphics card', g.busy ?? 0, g.busy === null ? 'Not known' : `${g.busy}%`, [g.name, g.heat !== null && `${Math.round(g.heat)} °C`, g.power !== null && `${Math.round(g.power)} W`].filter(Boolean).join(', ')),
+          share('Video memory', g, loaded ? `Holds ${loaded.split('/').at(-1)}` : 'No chat model loaded')]),
+        meter('Processor', now.processor, `${now.processor}%`),
+        share('Memory', now.memory),
+        share('Disk', now.disk, `${whole(now.disk.total - now.disk.used)} free for models`));
+    }
+  } catch (e) {
+    $('meters').replaceChildren(el('p', { className: 'problem' }, e.message));
+  }
+  meterTimer = setTimeout(drawHardware, 2000);
+}
+function showHardware(on) {
+  $('hardware-panel').togglePopover(on);
+  $('open-hardware').setAttribute('aria-expanded', on);
+  localStorage.hardware = on ? '1' : '';
+  drawHardware();
 }
 
 function progress(label, done, total) {
@@ -395,7 +444,7 @@ function progress(label, done, total) {
 function localRow(m, admin) {
   const q = encodeURIComponent(m.id);
   const text = {
-    ready: m.ollama ? `${size(m.size)}, runs in Ollama` : state.loaded === m.id ? `${size(m.size)}, in memory` : state.loading === m.id ? `${size(m.size)}, loading` : size(m.size),
+    ready: m.ollama ? `${size(m.size)}, ${state.loaded === m.id ? 'in memory in Ollama' : 'runs in Ollama'}` : state.loaded === m.id ? `${size(m.size)}, in memory` : state.loading === m.id ? `${size(m.size)}, loading` : size(m.size),
     downloading: `${size(m.done)} of ${size(m.size)}`,
     verifying: 'Checking the file',
     paused: `Paused at ${size(m.done)} of ${size(m.size)}`,
@@ -538,7 +587,7 @@ function newChat() {
 
 // Pictures get their height when they are drawn, and the end of the chat moves down with it.
 async function goToEnd() {
-  await Promise.all([...$('messages').querySelectorAll('img')].map((i) => i.decode().catch(() => {})));
+  await Promise.all([...$('messages').querySelectorAll('img, video')].map((i) => (i.decode ? i.decode().catch(() => {}) : i.readyState || new Promise((done) => { i.onloadedmetadata = i.onerror = done; }))));
   $('scroll').scrollTop = $('scroll').scrollHeight;
 }
 
@@ -557,6 +606,12 @@ async function openChat(id) {
 }
 
 let pictures = []; // JPEG as base64, sent with the next message
+// Shows a picture or a video the model made. A WebM file starts with these letters in base64.
+function made(data) {
+  if (!data.startsWith('GkXf')) return el('a', { href: `data:image/jpeg;base64,${data}`, download: 'titanium.jpg', title: 'Save picture' }, picture(data, 'Picture made for you'));
+  const src = URL.createObjectURL(new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type: 'video/webm' })); // phones do not play a data address
+  return el('div', {}, el('video', { src, controls: true, loop: true, muted: true, playsInline: true, ariaLabel: 'Video made for you' }), el('a', { href: src, download: 'titanium.webm' }, 'Save video'));
+}
 const picture = (data, alt) => el('img', { src: `data:image/jpeg;base64,${data}`, alt });
 function usePictures(list) {
   pictures = list;
@@ -609,7 +664,7 @@ function addMessage(role) {
       else {
         source = text;
         tools.hidden = !text;
-        body.replaceChildren(...images.map((i) => el('a', { href: `data:image/jpeg;base64,${i}`, download: 'titanium.jpg', title: 'Save picture' }, picture(i, 'Picture made for you'))), markdown(text));
+        body.replaceChildren(...images.map(made), markdown(text));
       }
     },
   };
@@ -662,6 +717,7 @@ async function sendMessage() {
   const content = $('prompt').value.trim();
   const model = $('model').value;
   const images = pictures;
+  const maker = drawing();
   if (!content && !images.length) return;
   if (!model) { openModels(); throw new Error('Download a model first.'); }
 
@@ -670,7 +726,7 @@ async function sendMessage() {
   const mine = addMessage('user');
   mine.show(content, '', images);
   const reply = addMessage('assistant');
-  reply.body.replaceChildren(el('p', { className: 'quiet waiting' }, drawing() ? 'Getting ready to draw…' : state.loaded === model ? 'Thinking…' : model.startsWith('ollama/') ? 'Waiting for Ollama…' : 'Loading the model into memory…'));
+  reply.body.replaceChildren(el('p', { className: 'quiet waiting' }, maker ? 'Getting ready to draw…' : state.loaded === model ? 'Thinking…' : model.startsWith('ollama/') ? 'Waiting for Ollama…' : 'Loading the model into memory…'));
   $('prompt').value = '';
   usePictures([]);
   $('scroll').scrollTop = $('scroll').scrollHeight;
@@ -678,7 +734,7 @@ async function sendMessage() {
 
   let text = '';
   let reasoning = '';
-  let made = [];
+  let result = [];
   let doing = 'Thinking…';
   let frame = 0;
   let started = false;
@@ -688,14 +744,14 @@ async function sendMessage() {
     frame = 0;
     const box = $('scroll');
     const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-    reply.show(text, reasoning, made);
+    reply.show(text, reasoning, result);
     if (!text) reply.body.replaceChildren(el('p', { className: 'quiet waiting' }, doing));
     if (atEnd) box.scrollTop = box.scrollHeight;
   };
   try {
     const res = await fetch(at('/api/chat'), {
       method: 'POST', signal: abort.signal, headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ chatId, model, content, images, ...(drawing() && { shape: $('shape').value }), params: { ...params, tools: state.user.tools && params.tools, chrome: !!target } }),
+      body: JSON.stringify({ chatId, model, content, images, ...(maker && { shape: $('shape').value }), params: { ...params, tools: state.user.tools && params.tools, chrome: !!target } }),
     });
     if (!res.ok) throw new Error((await res.json()).error.message);
     started = true;
@@ -707,11 +763,11 @@ async function sendMessage() {
       if (part.ask) { askTool(part.ask, reply.node); continue; }
       if (part.question) { askQuestion(part.question, reply.node); continue; }
       if (part.step !== undefined) {
-        doing = part.step ? `Drawing, step ${part.step} of 8…` : 'Getting ready to draw…';
+        doing = !part.step ? 'Getting ready to draw…' : part.step < state[maker].steps ? `Drawing, step ${part.step} of ${state[maker].steps}…` : `Finishing the ${MAKERS[maker].what}…`;
         frame ||= requestAnimationFrame(paint);
         continue;
       }
-      if (part.picture) made = [part.picture];
+      if (part.picture) result = [part.picture];
       if (part.note) { reply.node.append(el('p', { className: 'quiet' }, part.note)); continue; }
       if (part.plan) { showPlan(part.plan, reply.node); continue; }
       if (part.chrome) {
@@ -740,7 +796,7 @@ async function sendMessage() {
     reply.node.querySelectorAll('.ask').forEach((card) => card.remove());
     if (started && !abort.signal.aborted) notifyDone(content.slice(0, 100));
     if (started) { paint(); if (!text) reply.body.replaceChildren(el('p', { className: 'quiet' }, 'Stopped before an answer.')); }
-    if (made.length) goToEnd();
+    if (result.length) goToEnd();
     if (answering === abort) setAnswering(null);
     refresh().catch(() => {});
   }
@@ -841,6 +897,8 @@ function enterSettings(page) {
 
 $('new-chat').onclick = newChat;
 $('open-models').onclick = () => change(openModels);
+$('open-hardware').onclick = () => { showHardware(!$('hardware-panel').matches(':popover-open')); document.body.classList.remove('menu-open'); };
+$('close-hardware').onclick = () => { showHardware(false); $('open-hardware').focus(); };
 $('settings-back').onclick = () => { showPage('chat'); };
 $('settings-search').oninput = () => drawSettingsMenu(toolbox, openSettings);
 $('places').ontoggle = (e) => { if (e.newState === 'open') { drawPlaces(); checkChromes().catch(() => {}); } };

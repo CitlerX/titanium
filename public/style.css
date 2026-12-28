@@ -159,6 +159,13 @@ code { font-family: 'Cascadia Code', ui-monospace, Consolas, monospace; font-siz
 #places label:has(:disabled) { cursor: default; }
 #places input { flex: none; width: 18px; height: 18px; min-height: 0; margin: 0; accent-color: var(--action); }
 #places .what { min-width: 0; overflow-wrap: anywhere; }
+#hardware-panel { inset: 78px 14px auto auto; margin: 0; border: 0; color: inherit; width: min(330px, calc(100vw - 28px)); max-height: calc(100dvh - 230px); overflow: auto; padding: 1rem 1.2rem 1.2rem; }
+#hardware-panel h2 { margin: 0; font-size: 1.1rem; }
+#hardware-panel .title-line { justify-content: space-between; }
+.meter { margin-top: .9rem; }
+.meter > div { display: flex; justify-content: space-between; gap: 1rem; }
+.meter .value { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.meter .quiet { display: block; margin-top: .25rem; font-size: .875rem; overflow-wrap: anywhere; }
 #controls { position-anchor: --controls; }
 #controls, #places { inset: auto; position-area: top span-right; margin: 0 0 14px; border: 0; color: inherit; width: min(440px, calc(100vw - 28px)); max-height: min(560px, 62dvh); overflow: auto; padding: 1.2rem 1.4rem; scrollbar-width: thin; }
 #prompt { display: block; width: 100%; field-sizing: content; max-height: 38dvh; resize: none; border: 0; background: none; padding: .55rem .9rem; outline: 0; scrollbar-width: thin; }
@@ -169,6 +176,7 @@ code { font-family: 'Cascadia Code', ui-monospace, Consolas, monospace; font-siz
 #pictures button::after { content: '×'; position: absolute; top: -6px; right: -6px; width: 22px; line-height: 22px; border-radius: 50%; background: #14171c; color: #fff; }
 article.user img { display: block; max-width: 100%; max-height: 300px; margin: .3rem 0 .5rem; border-radius: 14px; }
 .think[hidden] { display: none; }
+article.assistant .body video { display: block; width: 100%; max-height: 70dvh; border-radius: 14px; }
 article.assistant .body a img { display: block; max-width: 100%; max-height: 70dvh; margin-bottom: .5rem; border-radius: 14px; }
 .composer:focus-within { outline: 2px solid var(--action); }
 #offline { padding: .3rem .9rem 0; }
@@ -209,9 +217,9 @@ summary { cursor: pointer; }
 /* Scrolling lists are frosted, not refracting: a lens per row would stutter. */
 .panel { background: light-dark(rgb(255 255 255 / .5), rgb(30 33 39 / .62)); border-radius: 24px; border: 1px solid light-dark(rgb(255 255 255 / .6), rgb(255 255 255 / .08)); }
 .panel:empty { display: none; }
-#engine, #images { padding: 1.3rem; display: grid; gap: .8rem; justify-items: start; }
-#engine h2, #images h2 { margin: 0; }
-#engine progress, #images progress, #speech progress { justify-self: stretch; }
+#engine, #images, #videos { padding: 1.3rem; display: grid; gap: .8rem; justify-items: start; }
+#engine h2, #images h2, #videos h2 { margin: 0; }
+#engine progress, #images progress, #videos progress, #speech progress { justify-self: stretch; }
 .panel > li + li { border-top: 1px solid var(--line); }
 #local li { display: flex; align-items: center; gap: 1rem; padding: .9rem 1.2rem; }
 .what { flex: 1; min-width: 0; display: grid; overflow-wrap: anywhere; }
@@ -272,7 +280,7 @@ kbd { font: inherit; font-size: .85rem; color: var(--quiet); padding: .1rem .6re
 #settings form .field { flex-basis: 100%; }
 #settings form button { min-height: 44px; }
 .danger { color: var(--bad); }
-#controls, #profile-menu, #toast { background: light-dark(rgb(245 247 249 / .8), rgb(40 44 52 / .8)); }
+#controls, #profile-menu, #hardware-panel, #toast { background: light-dark(rgb(245 247 249 / .8), rgb(40 44 52 / .8)); }
 .key { display: block; margin-top: .4rem; padding: .7rem 1rem; border-radius: 12px; background: var(--fill); user-select: all; }
 .code-word { font-size: 1.5rem; letter-spacing: .08em; text-align: center; }
 #toast { position: fixed; inset: auto auto 120px 50%; translate: -50%; margin: 0; border: 0; padding: .9rem 1.3rem; border-radius: 22px; color: var(--ink); max-width: min(520px, calc(100% - 28px)); }

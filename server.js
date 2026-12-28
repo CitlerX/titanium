@@ -12,13 +12,15 @@ import { guess, split, summaryRequest } from './lib/compact.js';
 import { DATA, all, get, run, saveSetting, setting } from './lib/db.js';
 import { engine } from './lib/engine.js';
 import { UserError } from './lib/errors.js';
-import { PICTURES, SHAPES, images as pictureMaker } from './lib/images.js';
+import { hardware } from './lib/hardware.js';
+import { images as pictureMaker, videos as videoMaker } from './lib/images.js';
 import { checkLink, linkOf, linkStatus, linkTo, linkedUser, startLink, unlink, viaLink } from './lib/link.js';
 import { addModel, isOllama, listModels, modelFile, pauseModel, projectorFile, removeModel, resumeModel, runsFromDisk, search, seesPictures, streams, variantsOf } from './lib/models.js';
-import { askOllama, canSee, emptyOllama, importOllama, proxyOllama } from './lib/ollama.js';
+import { askOllama, canSee, emptyOllama, importOllama, loadedInOllama, proxyOllama } from './lib/ollama.js';
 import { cleanParams, thinkingOptions } from './lib/params.js';
 import { phoneOff, phoneOn, phoneStatus } from './lib/phone.js';
 import { MAX_BYTES, localLanguage, speech } from './lib/speech.js';
+import { stopOlder } from './lib/takeover.js';
 import { CHROME_HINT, HINT, chromeTools, describe, forget, loadTools, memories, remembered, reply, useTool } from './lib/tools.js';
 import { lines } from './public/lines.js';
 
@@ -150,26 +152,30 @@ function saveQuestion(id, user, model, params, content, images) {
   return id;
 }
 
-async function makePicture(res, user, { id, params, content, shape }) {
-  if (pictureMaker.status !== 'ready') throw new UserError(409, 'The picture maker is not installed yet. The admin can install it on the Models page.');
-  if (!Object.hasOwn(SHAPES, shape)) throw new UserError(400, 'Choose a shape from the list.');
-  if (content.length > 4000) throw new UserError(413, 'Describe the picture in at most 4000 characters.');
+const makerState = ({ status, done, total, error, id, steps }) => ({ status, done, total, error, id, steps });
+
+// A picture or a video. Both are kept with the message as base64.
+// shortcut: a chat with many videos opens slowly, because it is sent in one piece; keep them in files when that bites.
+async function draw(maker, res, user, { id, params, content, shape }) {
+  if (maker.status !== 'ready') throw new UserError(409, `The ${maker.what} maker is not installed yet. The admin can install it on the Models page.`);
+  if (!Object.hasOwn(maker.shapes, shape)) throw new UserError(400, 'Choose a shape from the list.');
+  if (content.length > 4000) throw new UserError(413, `Describe the ${maker.what} in at most 4000 characters.`);
   const signal = abortOnClose(res);
-  id = saveQuestion(id, user, PICTURES, params, content, []);
+  id = saveQuestion(id, user, maker.id, params, content, []);
   res.writeHead(200, { 'content-type': 'application/x-ndjson', 'x-chat-id': id });
   const tell = (part) => res.write(`${JSON.stringify(part)}\n`);
   tell({ step: 0 });
   try {
-    const made = await pictureMaker.make(content, shape, { signal, onStep: (step) => tell({ step }), before: async () => { await engine.makeRoom(); await emptyOllama(); } });
-    const text = 'Made with Z-Image-Turbo.';
+    const made = await maker.make(content, shape, { signal, onStep: (step) => tell({ step }), before: async () => { await engine.makeRoom(); await emptyOllama(); } });
+    const text = `Made with ${maker.id.split('/')[1]}.`;
     if (get('SELECT 1 FROM chats WHERE id = ?', id)) {
-      run(`INSERT INTO messages (chat_id, role, content, images, model) VALUES (?, 'assistant', ?, ?, ?)`, id, text, JSON.stringify([made]), PICTURES);
+      run(`INSERT INTO messages (chat_id, role, content, images, model) VALUES (?, 'assistant', ?, ?, ?)`, id, text, JSON.stringify([made]), maker.id);
     }
     tell({ picture: made, text });
   } catch (e) {
     if (!signal.aborted) {
       if (!(e instanceof UserError)) console.error(e);
-      tell({ error: e instanceof UserError ? e.message : 'The picture could not be made.' });
+      tell({ error: e instanceof UserError ? e.message : `The ${maker.what} could not be made.` });
     }
   }
   res.end();
@@ -185,9 +191,10 @@ async function chat(req, res, user) {
   if (typeof model !== 'string') throw new UserError(400, 'Choose a model first.');
   const existing = chatId && ownChat(chatId, user);
   let id = existing?.id;
-  if (model === PICTURES) {
-    if (images.length) throw new UserError(400, 'The picture maker works from words only. Remove the picture.');
-    return makePicture(res, user, { id, params, content, shape });
+  const maker = [pictureMaker, videoMaker].find((m) => m.id === model);
+  if (maker) {
+    if (images.length) throw new UserError(400, `The ${maker.what} maker works from words only. Remove the picture.`);
+    return draw(maker, res, user, { id, params, content, shape });
   }
   const earlier = id ? all('SELECT id, role, content, images FROM messages WHERE chat_id = ? AND id > ? ORDER BY id', id, existing.summary_to).map((m) => ({ ...m, images: JSON.parse(m.images) })) : [];
   const signal = abortOnClose(res);
@@ -370,19 +377,21 @@ function download(res, name, type, body) {
 }
 
 const signedIn = {
-  'GET /api/state': (req, res, user) => send(res, 200, {
+  'GET /api/state': async (req, res, user) => send(res, 200, {
     user: { name: user.name, email: user.email, role: user.role, tools: mayUseTools(req, user), hasKey: !!user.has_key, params: JSON.parse(user.params) },
     settings: Object.fromEntries(Object.keys(SETTINGS).map((key) => [key, setting(key)])),
     engine: { status: engine.status, done: engine.done, total: engine.total, error: engine.error },
     speech: { status: speech.status, done: speech.done, total: speech.total, error: speech.error, language: localLanguage() },
-    images: { status: pictureMaker.status, done: pictureMaker.done, total: pictureMaker.total, error: pictureMaker.error, id: PICTURES },
+    images: makerState(pictureMaker),
+    videos: makerState(videoMaker),
     gpus: engine.gpus,
     memory: totalmem(),
     models: listModels(),
-    loaded: engine.loaded,
+    loaded: engine.loaded ?? await loadedInOllama(),
     loading: engine.loading,
     ...(viaLink(req) && { remote: true }),
   }),
+  'GET /api/hardware': async (req, res, user) => { needsAdmin(user); send(res, 200, await hardware()); },
   'POST /api/signout': (req, res) => { endSession(req, res); send(res, 200, OK); },
   'POST /api/params': async (req, res, user) => {
     run('UPDATE users SET params = ? WHERE id = ?', JSON.stringify(cleanParams(await readJson(req))), user.id);
@@ -512,13 +521,14 @@ const signedIn = {
   },
   'POST /api/engine': (req, res, user) => { needsAdmin(user); engine.install().catch((e) => { engine.error = e.message; }); send(res, 202, OK); },
   'POST /api/images': (req, res, user) => { needsAdmin(user); pictureMaker.install().catch((e) => { pictureMaker.error = e.message; }); send(res, 202, OK); },
+  'POST /api/videos': (req, res, user) => { needsAdmin(user); videoMaker.install().catch((e) => { videoMaker.error = e.message; }); send(res, 202, OK); },
   'POST /api/speech': (req, res, user) => { needsAdmin(user); speech.install().catch((e) => { speech.error = e.message; }); send(res, 202, OK); },
   'POST /api/hear': async (req, res, user, query) => {
     const signal = abortOnClose(res);
     const sound = await readBody(req, MAX_BYTES, 'That recording is too long. Record up to 5 minutes at a time.');
     send(res, 200, { text: await speech.hear(sound, query.get('language') ?? 'auto', signal) });
   },
-  'POST /api/unload': async (req, res, user) => { needsAdmin(user); await engine.unload(); send(res, 200, OK); },
+  'POST /api/unload': async (req, res, user) => { needsAdmin(user); await engine.unload(); await emptyOllama(); send(res, 200, OK); },
   'POST /api/models': async (req, res, user) => {
     needsAdmin(user);
     const { repo, id } = await readJson(req);
@@ -594,7 +604,7 @@ async function handle(req, res) {
 
 // Other programs may offer an upgrade such as h2c; it is ignored and they get a normal answer. Needs Node 24.9, older ones refuse it.
 export const server = createServer({ shouldUpgradeCallback: (req) => req.url === '/api/link' }, (req, res) => {
-  res.setHeader('content-security-policy', "default-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
+  res.setHeader('content-security-policy', "default-src 'self'; img-src 'self' data:; media-src blob:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
   res.setHeader('x-content-type-options', 'nosniff');
   res.setHeader('referrer-policy', 'no-referrer');
   handle(req, res).catch((e) => {
@@ -621,11 +631,21 @@ server.on('upgrade', (req, socket, head) => {
   }
 });
 
-server.on('error', (e) => {
-  console.error(e.code === 'EADDRINUSE' ? `Port ${PORT} is already in use. Set PORT to another number.` : e);
+const listen = () => server.listen(PORT, '127.0.0.1');
+let waits = 0; // the port can stay taken for a moment after the older one has stopped
+server.on('error', async (e) => {
+  if (e.code === 'EADDRINUSE') {
+    if (!waits && await stopOlder(PORT)) {
+      console.log(`Stopped the Titanium that already ran on port ${PORT}.`);
+      waits = 20;
+    }
+    if (waits-- > 0) return setTimeout(listen, 250);
+  }
+  console.error(e.code === 'EADDRINUSE' ? `Port ${PORT} is used by another program. Close it, or set PORT to another number.` : e);
   process.exit(1);
 });
-server.listen(PORT, '127.0.0.1', () => {
+server.on('listening', () => {
   console.log(`Titanium is running at http://localhost:${server.address().port}`);
   startLink(server.address().port);
 });
+listen();

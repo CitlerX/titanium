@@ -158,6 +158,7 @@ before(async () => {
   const ollama = createServer(async (req, res) => {
     if (req.url === '/api/tags') return res.end(JSON.stringify({ models: [{ name: 'tiny:1b', size: 5 }] }));
     if (req.url === '/api/show') return res.end('{}');
+    if (req.url === '/api/ps') return res.end('{"models":[]}');
     let body = '';
     for await (const chunk of req) body += chunk;
     const piece = (content, more) => `${JSON.stringify({ message: { content }, ...more })}\n`;
