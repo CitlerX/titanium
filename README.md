@@ -39,7 +39,15 @@ Run AI models on your own computer. Find a model on Hugging Face, download it, a
 
 Titanium runs until you close that window. Next time, only steps 5 and 6 are needed. `Cannot find module ... server.js` means that step 5 was left out.
 
-To update, open a new window and do steps 2 to 6 again, then reload the page in your browser. The new Titanium stops the one that is still running on port 3000, and an answer or download in progress there stops too. If another program uses the port, that program is left alone. Do not delete `titanium-main` first: your accounts, chats and models are in its `data` folder. If you unpacked it somewhere else before, such as Downloads, move that `titanium-main` to your own folder first.
+#### Update
+
+Open a new PowerShell window and run this one line, then reload the page in your browser:
+
+```powershell
+cd ~; curl.exe -fL -o titanium.zip https://github.com/CitlerX/titanium/archive/refs/heads/main.zip; if ($?) { C:\Windows\System32\tar.exe -xf titanium.zip; cd ~\titanium-main; node server.js }
+```
+
+The new Titanium stops the one that is still running on port 3000, and an answer or download in progress there stops too. If another program uses the port, that program is left alone. Do not delete `titanium-main` first: your accounts, chats and models are in its `data` folder. If you unpacked it somewhere else before, such as Downloads, move that `titanium-main` to your own folder first.
 
 ### macOS and Linux
 
