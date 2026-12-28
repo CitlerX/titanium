@@ -121,6 +121,25 @@ code { font-family: 'Cascadia Code', ui-monospace, Consolas, monospace; font-siz
 .scroll { height: 100%; overflow-y: auto; scrollbar-width: thin; }
 .column { width: min(780px, 100%); margin: 0 auto; padding: 5.5rem 1.4rem 11.5rem; }
 .pill { position: absolute; top: 14px; left: 50%; translate: -50%; display: flex; align-items: center; gap: .3rem; padding: 6px; border-radius: 26px; max-width: calc(100% - 28px); }
+/* Tabs: the bar is as wide as it needs to be, then the tabs shrink, then they scroll. */
+#tab-bar { position: absolute; z-index: 1; top: 14px; left: 50%; translate: -50%; display: flex; gap: 4px; padding: 5px; border-radius: 24px; max-width: calc(100% - 28px); }
+#tabs { display: flex; gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+#tabs li { display: flex; width: 180px; min-width: 104px; border-radius: 19px; }
+#tabs li:has([aria-current]) { background: var(--fill); }
+#tabs button { background: none; min-height: 36px; }
+#tabs :focus-visible, #new-tab:focus-visible { outline-offset: -3px; }
+.tab-open { flex: 1; min-width: 0; justify-content: flex-start; gap: .5rem; padding: 0 0 0 .9rem; font-size: .9rem; }
+.tab-open[aria-current] { font-weight: 600; }
+.tab-title { overflow: hidden; text-overflow: ellipsis; }
+.tab-close { flex: none; width: 32px; padding: 0; color: var(--quiet); }
+#tabs button:hover { color: var(--ink); background: var(--fill); }
+#new-tab { width: 36px; min-height: 36px; background: none; }
+#new-tab:hover { background: var(--fill); }
+.dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--action); }
+.dot.answering { animation: breathe .8s ease-in-out infinite alternate; }
+.dot.needs { background: var(--bad); }
+#chat .pill { top: 72px; }
+#chat .column { padding-top: 9rem; }
 .pick { appearance: base-select; color: inherit; min-height: 38px; border: 0; border-radius: 19px; background: none; padding: 0 .9rem; font-weight: 600; max-width: 100%; min-width: 0; overflow: hidden; white-space: nowrap; cursor: pointer; align-items: center; }
 .pick > button { display: block; flex: 1; min-width: 0; min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; text-align: left; overflow: hidden; text-overflow: ellipsis; } /* so the arrow stays in view after a long name */
 .pick > button selectedcontent { display: inline; }

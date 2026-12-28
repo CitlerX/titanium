@@ -216,7 +216,7 @@ const PAGES = {
   )],
 
   keyboard: () => [card(...[
-    ['New chat', 'Ctrl + Shift + O'], ['Go to the message field', 'Shift + Esc'], ['Load the chosen model before you write', '/preload'], ['Open settings', 'Ctrl + .'],
+    ['New chat in a new tab', 'Ctrl + Shift + O'], ['Go to tab 1 to 9', 'Alt + 1 to 9'], ['Close the tab', 'Alt + W'], ['Open a chat in its own tab', 'Ctrl + click'], ['Go to the message field', 'Shift + Esc'], ['Load the chosen model before you write', '/preload'], ['Open settings', 'Ctrl + .'],
     ['Send the message', 'Enter'], ['New line in the message', 'Shift + Enter'], ['Stop the answer', 'Esc'],
   ].map(([what, keys]) => el('div', { className: 'field' }, el('span', {}, what), el('kbd', {}, keys))))],
 

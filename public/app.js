@@ -16,9 +16,8 @@ let hub; // latest /api/computers: the signed-in user and the computers they can
 let place = null; // the chosen computer: 'here', the id of a connected one, or null
 let visit = 0; // goes up on every switch, so late answers from the last computer can be told apart
 let state; // latest /api/state of the chosen computer, undefined until it has answered
-let chatId = null;
-let params = {}; // settings of the open chat
-let answering = null; // AbortController while the model writes
+let tabs = []; // the open chats, in the order they are shown
+let tab = blankTab(); // the one on the screen
 let signingUp = false;
 let joining = false; // setting up with an account from another computer
 let pollTimer;
@@ -149,10 +148,8 @@ function remembered() {
 // Leaves the old computer completely, then opens the new one. `stay` keeps an open settings page.
 async function enter(id, stay = false) {
   visit++;
-  if (answering) {
-    answering.abort();
-    setAnswering(null);
-  }
+  leaveTabs();
+  tab = blankTab(); // empty until the new computer has told which chats it has
   if (recording) {
     recording.stop().catch(() => {});
     recording = null;
@@ -162,12 +159,13 @@ async function enter(id, stay = false) {
   place = id;
   if (id) localStorage.computer = id;
   state = undefined;
-  chatId = null;
   if (!id) usePictures([]);
   searchRun++;
   document.body.dataset.heat = 'cold';
-  for (const name of ['chats', 'messages', 'model', 'local', 'results', 'engine', 'search-note']) $(name).replaceChildren();
+  for (const name of ['chats', 'scroll', 'tabs', 'model', 'local', 'results', 'engine', 'search-note']) $(name).replaceChildren();
   delete $('local').dataset.drawn;
+  delete $('tabs').dataset.drawn;
+  drawSend();
   delete $('engine').dataset.error;
   drawHub();
   drawPlace();
@@ -318,11 +316,10 @@ function arrive(chats) {
   const started = visit;
   drawHub();
   drawChats(chats);
-  if (!$('settings').hidden) {
-    clearChat();
-    return drawSettingsMenu(toolbox, openSettings);
-  }
-  newChat();
+  restoreTabs(chats);
+  if (!$('settings').hidden) return drawSettingsMenu(toolbox, openSettings);
+  showPage('chat');
+  $('prompt').focus();
   firstTour().then(() => { if (started === visit && !state?.models.some((m) => m.status === 'ready')) openModels(); });
 }
 const act = (route, body) => async () => { await api(route, typeof body === 'function' ? body() : body); await refresh(); };
@@ -331,7 +328,7 @@ function drawState() {
   if (!state) return;
   const admin = state.user.role === 'admin';
   const ready = state.models.filter((m) => m.status === 'ready');
-  document.body.dataset.heat = answering || state.loading ? 'hot' : state.loaded ? 'warm' : 'cold';
+  document.body.dataset.heat = tabs.some((t) => t.answering) || state.loading ? 'hot' : state.loaded ? 'warm' : 'cold';
 
   const select = $('model');
   const ids = [...ready.map((m) => m.id), ...readyMakers()].join();
@@ -344,7 +341,7 @@ function drawState() {
   drawMode();
   $('open-hardware').hidden = !hubAdmin();
   if (localStorage.hardware && hubAdmin() && !$('hardware-panel').matches(':popover-open') && matchMedia('(min-width: 761px)').matches) showHardware(true); // it was open last time
-  $('unload').hidden = !admin || !(state.loaded || state.loading) || !!answering;
+  $('unload').hidden = !admin || !(state.loaded || state.loading) || tabs.some((t) => t.answering);
 
   $('ollama').hidden = !hubAdmin() || state.models.some((m) => m.ollama);
   const gpu = state.gpus[0];
@@ -561,80 +558,185 @@ function showPage(name) {
 }
 
 function drawChats(chats) {
+  for (const t of tabs) t.title = chats.find((c) => c.id === t.id)?.title ?? t.title;
   $('chats').replaceChildren(...chats.map(({ id, title }) => {
-    const open = button(title, () => openChat(id), { className: 'row', title });
-    open.toggleAttribute('aria-current', id === chatId);
+    const open = button(title, (e) => openChat(id, title, e.ctrlKey || e.metaKey), { className: 'row', title });
+    open.dataset.chat = id;
     const remove = button('', async () => {
       if (!confirm(`Delete the chat “${title}”? This cannot be undone.`)) return;
-      if (id === chatId) newChat();
+      closeChat(id);
       await api(`DELETE /api/chat?id=${id}`);
       drawChats(await api('GET /api/chats'));
     }, { className: 'icon', title: 'Delete', innerHTML: '<svg><use href="#i-delete"/></svg>' });
     remove.setAttribute('aria-label', `Delete ${title}`);
     const archive = button('', async () => {
       await api(`POST /api/chat/archive?id=${id}`, { archived: true });
-      if (id === chatId) newChat();
+      closeChat(id);
       await markChat();
     }, { className: 'icon', title: 'Archive', innerHTML: '<svg><use href="#i-archived"/></svg>' });
     archive.setAttribute('aria-label', `Archive ${title}`);
     return el('li', {}, open, el('div', { className: 'row-tools' }, archive, remove));
   }));
+  drawTabs();
 }
 const markChat = () => api('GET /api/chats').then(drawChats);
 
-const hello = () => el('h1', { className: 'hello' }, 'What do you want to know?');
+function hello() { return el('h1', { className: 'hello' }, 'What do you want to know?'); }
 
-function clearChat() {
-  answering?.abort();
-  opening++;
-  leaveChat();
-  chatId = null;
-  useParams(state.user.params);
-  $('chats').querySelectorAll('[aria-current]').forEach((b) => b.removeAttribute('aria-current'));
-  $('messages').replaceChildren(hello());
+/* Tabs: several chats open at once. Each keeps its own messages, answer, settings and unsent text. */
+
+function blankTab() {
+  return { id: null, title: 'New chat', box: el('div', { className: 'column' }, hello()), params: {}, model: '', draft: '', pictures: [], scroll: 0, answering: null, loaded: true, unread: false, paint: null, videos: new Map() };
 }
+const newTab = () => ({ ...blankTab(), params: { ...state.user.params } });
+
+// Stops what the tabs are doing and gives back the memory of their videos.
+function dropTab(t) {
+  t.answering?.abort();
+  t.answering = null;
+  for (const src of t.videos.values()) URL.revokeObjectURL(src);
+  t.videos.clear();
+}
+function leaveTabs() {
+  window.speechSynthesis?.cancel();
+  tabs.forEach(dropTab);
+  tabs = [];
+}
+
+const atEnd = () => $('scroll').scrollHeight - $('scroll').scrollTop - $('scroll').clientHeight < 80;
+function showTab(t) {
+  if (t !== tab) {
+    window.speechSynthesis?.cancel();
+    Object.assign(tab, { draft: $('prompt').value, pictures, model: $('model').value, scroll: atEnd() ? Infinity : $('scroll').scrollTop });
+    tab = t;
+    $('prompt').value = t.draft;
+    usePictures(t.pictures);
+  }
+  t.unread = false;
+  $('scroll').replaceChildren(t.box);
+  t.paint?.(); // an answer is only drawn while it can be seen
+  $('scroll').scrollTop = Math.min(t.scroll, $('scroll').scrollHeight);
+  if ([...$('model').options].some((o) => o.value === t.model)) $('model').value = t.model;
+  drawMode();
+  useParams(t.params);
+  drawSend();
+  drawTabs();
+  if (!t.loaded) loadTab(t).catch((e) => { if (!e.stale) toast(e.message); });
+}
+
+async function loadTab(t) {
+  if (t.loading) return;
+  t.loading = true;
+  t.box.replaceChildren(el('p', { className: 'quiet' }, 'Opening the chat…'));
+  try {
+    const chat = await api(`GET /api/chat?id=${t.id}`);
+    if (!tabs.includes(t)) return;
+    Object.assign(t, { loaded: true, params: chat.params, model: chat.model, scroll: Infinity });
+    t.box.replaceChildren();
+    for (const m of chat.messages) addMessage(m.role, t).show(m.content, m.reasoning, m.images);
+    if (t !== tab) return;
+    showTab(t);
+    await goToEnd(t);
+  } catch (e) {
+    if (tabs.includes(t)) t.box.replaceChildren(el('p', { className: 'problem' }, e.message), button('Try again', () => loadTab(t)));
+    throw e;
+  } finally {
+    t.loading = false;
+  }
+}
+
+const unused = (t) => t.loaded && !t.id && !t.answering && !(t === tab ? $('prompt').value.trim() || pictures.length : t.draft.trim() || t.pictures.length);
 function newChat() {
   if (!state) return showPage('place');
-  clearChat();
+  let t = unused(tab) ? tab : tabs.find(unused);
+  if (!t) tabs.push(t = { ...newTab(), model: $('model').value });
+  showTab(t);
   showPage('chat');
   $('prompt').focus();
 }
 
-// Pictures get their height when they are drawn, and the end of the chat moves down with it.
-async function goToEnd() {
-  const drawn = Promise.all([...$('messages').querySelectorAll('img, video')].map((i) => (i.decode ? i.decode().catch(() => {}) : i.readyState || new Promise((done) => { i.onloadedmetadata = i.onerror = done; }))));
-  await Promise.race([drawn, new Promise((done) => { setTimeout(done, 3000); })]); // some phones load a video only when it is played
-  $('scroll').scrollTop = $('scroll').scrollHeight;
-}
-
-let opening = 0; // goes up when another chat is opened or written in, so one that opens late stays away
-async function openChat(id) {
-  answering?.abort();
-  const mine = ++opening;
-  const chat = await api(`GET /api/chat?id=${id}`);
-  if (mine !== opening) return;
-  leaveChat();
-  chatId = id;
+// A chat takes the place of the one on the screen, unless that one is busy or has unsent text.
+function openChat(id, title = 'Chat', apart = false) {
+  let t = tabs.find((o) => o.id === id);
+  if (!t) {
+    t = { ...newTab(), id, title, loaded: false };
+    const old = tab;
+    const keep = old.answering || $('prompt').value.trim() || pictures.length || (apart && !unused(old));
+    tabs.splice(tabs.indexOf(old) + 1, 0, t);
+    showTab(t);
+    if (!keep) removeTab(old);
+  } else showTab(t);
   showPage('chat');
-  if ([...$('model').options].some((o) => o.value === chat.model)) $('model').value = chat.model;
-  drawMode();
-  useParams(chat.params);
-  $('messages').replaceChildren();
-  for (const m of chat.messages) addMessage(m.role).show(m.content, m.reasoning, m.images);
-  await goToEnd();
-  await markChat();
 }
 
-const videos = new Map(); // the video as base64 -> its address, which holds memory until it is given back
-function leaveChat() {
-  window.speechSynthesis?.cancel();
-  for (const src of videos.values()) URL.revokeObjectURL(src);
-  videos.clear();
+function removeTab(t) {
+  dropTab(t);
+  const i = tabs.indexOf(t);
+  if (i < 0) return;
+  tabs.splice(i, 1);
+  if (!tabs.length) tabs.push({ ...newTab(), model: $('model').value });
+  if (t === tab) showTab(tabs[Math.min(i, tabs.length - 1)]);
+  else drawTabs();
+  drawState();
+}
+const closeChat = (id) => { const t = tabs.find((o) => o.id === id); if (t) removeTab(t); };
+function closeTab(t) {
+  const text = t === tab ? $('prompt').value : t.draft;
+  if (t.answering && !confirm(`“${t.title}” is still being answered. Close the tab and stop the answer?`)) return;
+  if (text.trim() && !confirm('The message you have not sent will be lost. Close the tab?')) return;
+  const focused = $('tabs').contains(document.activeElement);
+  removeTab(t);
+  if (focused) $('tabs').querySelector('[aria-current]').focus();
+}
+
+// Kept in this browser for each computer, so the tabs are still there after a reload.
+const savedTabs = () => { try { return JSON.parse(localStorage.tabs)[place] ?? {}; } catch { return {}; } };
+function restoreTabs(chats) {
+  const { ids = [], open } = savedTabs();
+  const typed = { draft: $('prompt').value, pictures };
+  tabs = ids.map((id) => chats.find((c) => c.id === id)).filter(Boolean).map(({ id, title }) => ({ ...newTab(), id, title, loaded: false }));
+  const first = tabs.find((t) => t.id === open);
+  if (!first) tabs.push(newTab());
+  showTab(Object.assign(first ?? tabs.at(-1), typed));
+}
+
+function drawTabs() {
+  if (!state || !tabs.length) return;
+  $('chats').querySelectorAll('[data-chat]').forEach((b) => b.toggleAttribute('aria-current', Number(b.dataset.chat) === tab.id));
+  let all = {};
+  try { all = JSON.parse(localStorage.tabs); } catch { /* none yet */ }
+  localStorage.tabs = JSON.stringify({ ...all, [place]: { ids: tabs.map((t) => t.id).filter(Boolean), open: tab.id } });
+  const looks = tabs.map((t) => [t.title, t === tab, t.box.querySelector('.ask') ? 'needs you' : t.answering ? 'answering' : t.unread ? 'new answer' : '']);
+  redraw($('tabs'), looks, () => tabs.map((t, i) => {
+    const [title, now, doing] = looks[i];
+    const open = button('', () => { showTab(t); showPage('chat'); }, { className: 'tab-open', title });
+    open.append(...(doing ? [el('span', { className: `dot ${doing.split(' ')[0]}` })] : []), el('span', { className: 'tab-title' }, title));
+    open.setAttribute('aria-label', doing ? `${title}, ${doing}` : title);
+    open.toggleAttribute('aria-current', now);
+    open.dataset.key = `open ${i}`;
+    const close = button('×', () => closeTab(t), { className: 'tab-close', title: 'Close tab' });
+    close.setAttribute('aria-label', `Close ${title}`);
+    close.dataset.key = `close ${i}`;
+    const item = el('li', {}, open, close);
+    item.onmousedown = (e) => { if (e.button === 1) e.preventDefault(); }; // no scrolling with the wheel button
+    item.onauxclick = (e) => { if (e.button === 1) closeTab(t); };
+    return item;
+  }));
+  const shown = $('tabs').querySelector('[aria-current]')?.parentElement;
+  if (shown && $('tabs').dataset.shown !== String(tabs.indexOf(tab))) shown.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  $('tabs').dataset.shown = tabs.indexOf(tab);
+}
+
+// Pictures get their height when they are drawn, and the end of the chat moves down with it.
+async function goToEnd(t) {
+  const drawn = Promise.all([...t.box.querySelectorAll('img, video')].map((i) => (i.decode ? i.decode().catch(() => {}) : i.readyState || new Promise((done) => { i.onloadedmetadata = i.onerror = done; }))));
+  await Promise.race([drawn, new Promise((done) => { setTimeout(done, 3000); })]); // some phones load a video only when it is played
+  if (t === tab) $('scroll').scrollTop = $('scroll').scrollHeight;
 }
 
 let pictures = []; // JPEG as base64, sent with the next message
 // Shows a picture or a video the model made. A WebM file starts with these letters in base64.
-function made(data) {
+function made(data, videos) { // `videos`: the video as base64 -> its address, which holds memory until it is given back
   if (!data.startsWith('GkXf')) return el('a', { href: `data:image/jpeg;base64,${data}`, download: 'titanium.jpg', title: 'Save picture' }, picture(data, 'Picture made for you'));
   if (!videos.has(data)) videos.set(data, URL.createObjectURL(new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type: 'video/webm' }))); // phones do not play a data address
   const src = videos.get(data);
@@ -666,9 +768,9 @@ async function addPictures(files) {
   $('prompt').focus();
 }
 
-function addMessage(role) {
+function addMessage(role, t) {
   let source = '';
-  $('messages').querySelector('.hello')?.remove();
+  t.box.querySelector('.hello')?.remove();
   const body = el('div', { className: 'body' });
   const thoughts = el('div', { className: 'body' });
   const thinking = el('details', { className: 'thinking', hidden: true }, el('summary', {}, 'Reasoning'), thoughts);
@@ -681,7 +783,7 @@ function addMessage(role) {
   const tools = el('div', { className: 'answer-tools', hidden: true }, copy, ...(window.speechSynthesis ? [speak] : []));
   const node = el('article', { className: role }, thinking, body, tools);
   node.setAttribute('aria-label', role === 'user' ? 'You' : 'Model');
-  $('messages').append(node);
+  t.box.append(node);
   return {
     node,
     body,
@@ -692,16 +794,20 @@ function addMessage(role) {
       else {
         source = text;
         tools.hidden = !text;
-        body.replaceChildren(...images.map(made), markdown(text));
+        body.replaceChildren(...images.map((i) => made(i, t.videos)), markdown(text));
       }
     },
   };
 }
 
-function setAnswering(abort) {
-  answering = abort;
-  $('send').setAttribute('aria-label', abort ? 'Stop' : 'Send');
-  $('send').querySelector('use').setAttribute('href', abort ? '#i-stop' : '#i-send');
+function drawSend() {
+  $('send').setAttribute('aria-label', tab.answering ? 'Stop' : 'Send');
+  $('send').querySelector('use').setAttribute('href', tab.answering ? '#i-stop' : '#i-send');
+}
+function setAnswering(t, abort) {
+  t.answering = abort;
+  drawSend();
+  drawTabs();
   drawState();
 }
 
@@ -711,7 +817,7 @@ const DOING = { chrome_open: 'Opening', chrome_read: 'Reading', chrome_click: 'C
 // Shows what the model wants to do, word for word, and waits for the person.
 function askTool({ id, name, args, code }, node) {
   const card = el('div', { className: 'panel ask' });
-  const choose = (choice) => async () => { await api('POST /api/tool', { id, choice }); card.remove(); };
+  const choose = (choice) => async () => { await api('POST /api/tool', { id, choice }); card.remove(); drawTabs(); };
   const show = Object.entries(args).map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v, null, 2)}`).join('\n');
   card.setAttribute('role', 'group');
   card.setAttribute('aria-label', 'The model asks for permission');
@@ -723,7 +829,7 @@ function askTool({ id, name, args, code }, node) {
 
 function askQuestion({ id, question, options }, node) {
   const card = el('form', { className: 'panel ask' });
-  const answer = async (text) => { await api('POST /api/tool', { id, result: { text } }); card.remove(); };
+  const answer = async (text) => { await api('POST /api/tool', { id, result: { text } }); card.remove(); drawTabs(); };
   const own = el('input', { required: true, maxLength: 2000, placeholder: options.length ? 'Or write your own answer' : 'Your answer' });
   own.setAttribute('aria-label', 'Your answer');
   card.setAttribute('aria-label', 'The model asks a question');
@@ -770,9 +876,15 @@ async function preload(name) {
   await refresh();
 }
 
+// A browser opens at most six connections to one address, and the page needs some for itself.
+const MOST_ANSWERS = 4;
+let chromeUser = null; // the answer that uses Chrome now; there is one Chrome for all tabs
+
 let sentAt = 0;
 async function sendMessage() {
-  if (answering) { if (Date.now() - sentAt > 500) answering.abort(); return; } // the second click of a double click is no Stop
+  const t = tab;
+  if (t.answering) { if (Date.now() - sentAt > 500) t.answering.abort(); return; } // the second click of a double click is no Stop
+  if (!t.loaded) throw new Error('This chat is not open yet.');
   const content = $('prompt').value.trim();
   const command = /^\/preload(?:\s+(.+))?$/i.exec(content);
   if (command) return preload(command[1] ?? '');
@@ -781,18 +893,19 @@ async function sendMessage() {
   const maker = drawing();
   if (!content && !images.length) return;
   if (!model) noModel();
+  if (tabs.filter((o) => o.answering).length >= MOST_ANSWERS) throw new Error(`${MOST_ANSWERS} tabs are being answered. Wait until one is done, or stop one.`);
 
-  opening++;
   sentAt = Date.now();
   const abort = new AbortController();
-  const mine = addMessage('user');
+  const mine = addMessage('user', t);
   mine.show(content, '', images);
-  const reply = addMessage('assistant');
+  const reply = addMessage('assistant', t);
   reply.body.replaceChildren(el('p', { className: 'quiet waiting' }, maker ? 'Getting ready to draw…' : state.drawing ? 'Waiting for a picture or a video to be finished…' : state.loaded === model ? 'Thinking…' : model.startsWith('ollama/') ? 'Waiting for Ollama…' : 'Loading the model into memory…'));
   $('prompt').value = '';
   usePictures([]);
   $('scroll').scrollTop = $('scroll').scrollHeight;
-  setAnswering(abort);
+  if (!t.id) t.title = content.replace(/\s+/g, ' ').slice(0, 80) || 'Picture';
+  setAnswering(t, abort);
 
   let text = '';
   let reasoning = '';
@@ -804,26 +917,27 @@ async function sendMessage() {
   const seen = {}; // the page in Chrome, as the model last saw it
   const paint = () => {
     frame = 0;
-    const box = $('scroll');
-    const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    if (t !== tab && t.answering === abort) return; // showTab() draws it
+    const follow = t === tab && atEnd();
     reply.show(text, reasoning, result);
     if (!text) reply.body.replaceChildren(el('p', { className: 'quiet waiting' }, doing));
-    if (atEnd) box.scrollTop = box.scrollHeight;
+    if (follow) $('scroll').scrollTop = $('scroll').scrollHeight;
   };
+  t.paint = () => { if (started) paint(); };
   try {
     const res = await fetch(at('/api/chat'), {
       method: 'POST', signal: abort.signal, headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ chatId, model, content, images, ...(maker && { shape: $('shape').value }), params: { ...params, tools: state.user.tools && params.tools, chrome: !!target } }),
+      body: JSON.stringify({ chatId: t.id, model, content, images, ...(maker && { shape: $('shape').value }), params: { ...t.params, tools: state.user.tools && t.params.tools, chrome: !!target } }),
     });
     if (!res.ok) throw new Error((await res.json().catch(() => null))?.error.message ?? 'Titanium did not answer. Check that it is still running.');
     started = true;
-    if (!abort.signal.aborted) chatId = Number(res.headers.get('x-chat-id'));
+    if (!abort.signal.aborted) t.id = Number(res.headers.get('x-chat-id'));
     markChat().catch(() => {});
     for await (const line of lines(res.body)) {
       const part = JSON.parse(line);
       if (part.error) throw new Error(part.error);
-      if (part.ask) { askTool(part.ask, reply.node); continue; }
-      if (part.question) { askQuestion(part.question, reply.node); continue; }
+      if (part.ask) { askTool(part.ask, reply.node); drawTabs(); continue; }
+      if (part.question) { askQuestion(part.question, reply.node); drawTabs(); continue; }
       if (part.step !== undefined) {
         doing = !part.step ? 'Getting ready to draw…' : part.step < state[maker].steps ? `Drawing, step ${part.step} of ${state[maker].steps}…` : `Finishing the ${MAKERS[maker].what}…`;
         frame ||= requestAnimationFrame(paint);
@@ -834,6 +948,13 @@ async function sendMessage() {
       if (part.plan) { showPlan(part.plan, reply.node); continue; }
       if (part.chrome) {
         const { name, args } = part.chrome;
+        while (chromeUser && chromeUser !== abort && !abort.signal.aborted) {
+          doing = 'Waiting for another tab to be done with Chrome…';
+          frame ||= requestAnimationFrame(paint);
+          await new Promise((done) => { setTimeout(done, 300); });
+        }
+        if (abort.signal.aborted) break;
+        chromeUser = abort;
         doing = `${[DOING[name] ?? 'Working', args.url ?? seen.labels?.[args.number]].filter(Boolean).join(' ')}, in Chrome on ${chromePlace()?.name}`;
         frame ||= requestAnimationFrame(paint);
         await chromeStep(part.chrome, target, seen, abort.signal);
@@ -848,18 +969,29 @@ async function sendMessage() {
     if (!started) { // nothing was saved: give the text back
       mine.node.remove();
       reply.node.remove();
-      if (!$('messages').childElementCount) $('messages').append(hello());
-      if (!$('prompt').value) $('prompt').value = content;
-      if (!pictures.length) usePictures(images);
+      if (!t.box.childElementCount) t.box.append(hello());
+      if (!t.id) t.title = 'New chat';
+      if (t !== tab) {
+        t.draft ||= content;
+        if (!t.pictures.length) t.pictures = images;
+      } else {
+        if (!$('prompt').value) $('prompt').value = content;
+        if (!pictures.length) usePictures(images);
+      }
     }
     if (!abort.signal.aborted) throw e instanceof TypeError ? new Error('The connection was lost. Check that Titanium is still running.') : e;
   } finally {
     cancelAnimationFrame(frame);
+    if (chromeUser === abort) chromeUser = null;
+    t.paint = null;
+    const ours = t.answering === abort; // not when the tab was closed
+    if (ours) t.answering = null;
+    if (ours && started && t !== tab) t.unread = true;
     reply.node.querySelectorAll('.ask').forEach((card) => card.remove());
     if (started && !abort.signal.aborted) notifyDone(content.slice(0, 100));
     if (started) { paint(); if (!text) reply.body.replaceChildren(el('p', { className: 'quiet' }, 'Stopped before an answer.')); }
-    if (result.length) goToEnd();
-    if (answering === abort) setAnswering(null);
+    if (result.length) goToEnd(t);
+    if (ours) setAnswering(t, null);
     refresh().catch(() => {});
   }
 }
@@ -880,6 +1012,7 @@ function drawMic(label, { on = false, busy = false } = {}) {
 
 async function dictate() {
   const started = visit;
+  const t = tab;
   if (!recording) {
     if (state.speech.status !== 'ready') return enterSettings('audio');
     drawMic('Starting the microphone', { busy: true });
@@ -905,9 +1038,10 @@ async function dictate() {
     if (started !== visit) return;
     const { text } = await api(`POST /api/hear?language=${speechLanguage(toolbox)}`, sound);
     if (!text) throw new Error('Nothing was heard. Check the microphone and speak a little louder.');
-    const prompt = $('prompt');
-    prompt.value = prompt.value.trim() ? `${prompt.value.trimEnd()} ${text}` : text;
-    prompt.focus();
+    const add = (old) => (old.trim() ? `${old.trimEnd()} ${text}` : text);
+    if (t !== tab) { t.draft = add(t.draft); return; }
+    $('prompt').value = add($('prompt').value);
+    $('prompt').focus();
   } finally {
     drawMic('Speak');
   }
@@ -916,7 +1050,7 @@ async function dictate() {
 /* Settings */
 
 function useParams(values) {
-  params = { ...values };
+  const params = tab.params = { ...values };
   const mark = () => $('open-controls').classList.toggle('changed', Object.keys(params).some((k) => !['thinking', 'tools', 'chrome'].includes(k) && params[k] !== ''));
   $('controls').replaceChildren(el('h2', {}, 'This chat'), ...paramFields(params, mark));
   mark();
@@ -940,9 +1074,12 @@ const toolbox = {
   tour: () => { showPage('chat'); requestAnimationFrame(() => tour()); },
   signOut: async () => { await api('POST /api/signout'); location.reload(); },
   chatsChanged: markChat,
-  chatDeleted: (id) => { if (id === chatId) clearChat(); },
-  chatsDeleted: async () => { clearChat(); await markChat(); },
-  defaultsChanged: () => { if (!chatId) useParams(state.user.params); },
+  chatDeleted: closeChat,
+  chatsDeleted: async () => { [...tabs].filter((t) => t.id || t.answering).forEach(removeTab); await markChat(); },
+  defaultsChanged: () => {
+    for (const t of tabs) if (!t.id && !t.answering) t.params = { ...state.user.params };
+    if (!tab.id && !tab.answering) useParams(tab.params);
+  },
 };
 
 const openSettings = attempt(async (page) => {
@@ -958,7 +1095,7 @@ function enterSettings(page) {
 
 /* Wiring */
 
-$('new-chat').onclick = newChat;
+$('new-chat').onclick = $('new-tab').onclick = newChat;
 $('open-models').onclick = () => change(openModels);
 $('open-hardware').onclick = () => { showHardware(!$('hardware-panel').matches(':popover-open')); document.body.classList.remove('menu-open'); };
 $('close-hardware').onclick = () => { showHardware(false); $('open-hardware').focus(); };
@@ -977,7 +1114,7 @@ $('profile-menu').onclick = (e) => {
 $('sign-out').onclick = attempt(toolbox.signOut);
 $('load-ollama').onclick = attempt(loadOllama);
 $('thinking').replaceChildren(...thinkingOptions());
-$('thinking').onchange = () => { params.thinking = $('thinking').value; };
+$('thinking').onchange = () => { tab.params.thinking = $('thinking').value; };
 $('composer').onsubmit = attempt(sendMessage);
 $('mic').onclick = attempt(dictate);
 $('add-picture').onclick = () => $('picture-files').click();
@@ -998,14 +1135,14 @@ $('chat').ondrop = (e) => {
   if (e.dataTransfer.types.includes('Files')) attempt(() => addPictures(files))(e);
 };
 $('tools').onclick = () => {
-  params.tools = !params.tools;
-  $('tools').setAttribute('aria-pressed', params.tools);
-  toast(params.tools ? 'The model can now use files, web pages, programs and your mouse. It asks only before it makes, moves or deletes files.' : 'Computer tools are off.');
+  tab.params.tools = !tab.params.tools;
+  $('tools').setAttribute('aria-pressed', tab.params.tools);
+  toast(tab.params.tools ? 'The model can now use files, web pages, programs and your mouse. It asks only before it makes, moves or deletes files.' : 'Computer tools are off.');
 };
 $('prompt').onkeydown = (e) => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
-    if (!answering) $('composer').requestSubmit();
+    if (!tab.answering) $('composer').requestSubmit();
   }
 };
 $('model').onchange = () => { localStorage.model = $('model').value; drawMode(); };
@@ -1021,10 +1158,15 @@ document.addEventListener('keydown', (e) => {
   if (!hub || e.isComposing) return;
   if (e.key === 'Escape' && !e.shiftKey) {
     if (document.body.classList.contains('menu-open')) document.body.classList.remove('menu-open');
-    else if (!document.querySelector(':popover-open:not(#toast):not(#hardware-panel)') && !(CSS.supports('selector(:open)') && document.querySelector('select:open'))) answering?.abort();
+    else if (!document.querySelector(':popover-open:not(#toast):not(#hardware-panel)') && !(CSS.supports('selector(:open)') && document.querySelector('select:open'))) tab.answering?.abort();
   } else if (e.key === 'Escape') { showPage('chat'); $('prompt').focus(); }
   else if (e.ctrlKey && e.shiftKey && e.code === 'KeyO') { e.preventDefault(); newChat(); }
-  else if (e.ctrlKey && e.key === '.') { e.preventDefault(); enterSettings('preferences'); }
+  else if (e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && state && !$('chat').hidden && !document.querySelector('dialog[open]')) {
+    const t = tabs[/^Digit[1-9]$/.test(e.code) ? e.code.at(-1) - 1 : -1];
+    if (t || e.code === 'KeyW') e.preventDefault();
+    if (t) showTab(t);
+    else if (e.code === 'KeyW') closeTab(tab);
+  } else if (e.ctrlKey && e.key === '.') { e.preventDefault(); enterSettings('preferences'); }
 });
 
 applyLook();

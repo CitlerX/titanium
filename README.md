@@ -146,6 +146,13 @@ The admin installs the picture maker once on the Models page (9.4 GB: [stable-di
 
 Install the video maker on the Models page (12.9 GB: FastWan 2.2 5B, its text reader and decoder). Then choose Make videos in the model menu. A video is 5 seconds long and has no sound.
 
+## Several chats in tabs
+
+Press **+** at the top to open another chat in a new tab. A chat you click in the list opens in the tab you are looking at, and hold **Ctrl** to give it its own tab. Answers go on in the other tabs, up to 4 at a time, and a dot shows which tabs are working, have a new answer, or need you. The tabs are still there after a reload, but a reload stops answers that are being written.
+
+- Tabs that use the same model can answer at the same time. With different models, one may wait for the other.
+- There is one Chrome, so tabs take turns with it. The screen, mouse and keyboard are also shared: let only one tab at a time work with them.
+
 ## Long chats
 
 A model can only read a limited amount at a time (Settings, context length). When a chat gets close to that, the model writes a summary of the older messages and works from that and the newest ones. You still see the whole chat. Models that run from the disk are too slow to write a summary, so they only leave the oldest messages out.
