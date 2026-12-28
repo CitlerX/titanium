@@ -741,3 +741,36 @@ test('a long chat is summarized once, keeps its newest messages, and says when a
     ollama.closeAllConnections();
   }
 });
+
+test('the picture maker saves its picture in the chat, reports steps and refuses what it cannot do', async () => {
+  const { PICTURES, images } = await import('../lib/images.js');
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 9]).toString('base64');
+  const draw = (body) => call(admin, 'POST', '/api/chat', { model: PICTURES, content: 'A red boat', ...body });
+  assert.equal(images.status, 'missing');
+  assert.equal((await draw()).status, 409);
+  images.status = 'ready';
+  const real = images.make;
+  const asked = [];
+  images.make = async (prompt, shape, { onStep }) => { asked.push([prompt, shape]); onStep(3); return jpeg; };
+  try {
+    for (const bad of [{ shape: 'toString' }, { content: ' ' }, { content: 'x'.repeat(4001) }, { images: [jpeg] }]) assert.ok((await draw(bad)).status >= 400);
+    assert.deepEqual(asked, []);
+    const res = await draw({ shape: 'wide' });
+    const parts = (await res.text()).trim().split('\n').map((l) => JSON.parse(l));
+    assert.deepEqual([parts[0], parts[1], parts[2].picture], [{ step: 0 }, { step: 3 }, jpeg]);
+    const saved = await (await call(admin, 'GET', `/api/chat?id=${res.headers.get('x-chat-id')}`)).json();
+    assert.deepEqual([saved.title, saved.model, saved.messages.map((m) => m.images)], ['A red boat', PICTURES, [[], [jpeg]]]);
+    images.make = async () => { throw new Error('secret detail'); };
+    assert.match(await (await draw()).text(), /could not be made/);
+  } finally {
+    images.make = real;
+    images.status = 'missing';
+  }
+});
+
+test('the code map stays inside one project', async () => {
+  const { askMap } = await import('../lib/codemap.js');
+  const { signal } = new AbortController();
+  await assert.rejects(askMap(join(data, '..'), 'query', 'x', signal), /too wide/);
+  await assert.rejects(askMap(import.meta.dirname, 'query', ' --', signal), /what to look for/);
+});

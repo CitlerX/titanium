@@ -65,9 +65,24 @@ The screen button next to the microphone lets the model work with files, web pag
 - Deleted files go to the recycle bin. The previous version of a changed file is kept in `data/undo`, and new tools are in `data/tools`.
 - The screen, mouse and keyboard tools need Windows. The model gets the buttons, fields and text of the window in front from Windows itself, and picks a number instead of guessing a place. In windows that do not tell what is in them, such as most games, it has to go by the picture, which needs an Ollama model that can see and is less exact.
 
+### Ask about a code project
+
+With [Graphify](https://github.com/Graphify-Labs/graphify) the model can look things up in a project instead of reading every file. It runs on your computer and keeps its map in Titanium's data folder. Install it once with Python 3, in the Titanium folder, and restart Titanium:
+
+```
+python -m venv data/graphify
+data/graphify/Scripts/python -m pip install graphifyy
+```
+
+On macOS and Linux the second line starts with `data/graphify/bin/python`. Then turn on computer tools and give the model the full path of the project.
+
 ## Send pictures
 
 Press the picture button beside the message field, paste a picture, or drag it into the chat. Up to 4 fit in a message. They are made smaller in the browser and saved with the chat. Models from Ollama and Hugging Face can see them if they were made for it; Titanium downloads the extra file (`mmproj`) together with the model. A model that you downloaded before this was added must be deleted and downloaded again. Models that run from the disk through colibrì cannot see pictures.
+
+## Make pictures
+
+The admin installs the picture maker once on the Models page (9.4 GB: [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp), Z-Image-Turbo, its text reader and decoder). Linux also needs the `unzip` program. Then choose Make pictures in the model menu, describe the picture and pick a shape. Click a picture to save it. Everything happens on the computer that runs Titanium. While it draws, the chat models leave the graphics card.
 
 ## Long chats
 

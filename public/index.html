@@ -108,7 +108,8 @@
         <div class="tools">
           <button type="button" class="icon" id="open-controls" popovertarget="controls" aria-label="Chat controls" title="Chat controls"><svg><use href="#i-settings"/></svg></button>
           <button type="button" class="small" id="open-places" popovertarget="places" title="Choose computers"><svg><use href="#i-computers"/></svg><span></span></button>
-          <label class="think">Thinking <select class="pick" id="thinking"></select></label>
+          <label class="think" id="think">Thinking <select class="pick" id="thinking"></select></label>
+          <label class="think" id="shaping" hidden>Shape <select class="pick" id="shape"><option value="square">Square</option><option value="wide">Wide</option><option value="tall">Tall</option></select></label>
           <button type="button" class="icon" id="tools" aria-label="Computer tools" title="Computer tools" aria-pressed="false" hidden><svg><use href="#i-tools"/></svg></button>
           <button type="button" class="icon" id="add-picture" aria-label="Add pictures" title="Add pictures"><svg><use href="#i-picture"/></svg></button>
           <input type="file" id="picture-files" accept="image/*" multiple hidden>
@@ -129,6 +130,7 @@
         <p id="hardware"></p>
         <section id="engine" class="panel" hidden></section>
         <section id="local"></section>
+        <section id="images" class="panel" hidden></section>
         <section id="ollama" class="panel" hidden>
           <p>Do you have models in Ollama? Use them here without copying or downloading.</p>
           <button id="load-ollama">Load models from Ollama</button>

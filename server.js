@@ -12,6 +12,7 @@ import { guess, split, summaryRequest } from './lib/compact.js';
 import { DATA, all, get, run, saveSetting, setting } from './lib/db.js';
 import { engine } from './lib/engine.js';
 import { UserError } from './lib/errors.js';
+import { PICTURES, SHAPES, images as pictureMaker } from './lib/images.js';
 import { checkLink, linkOf, linkStatus, linkTo, linkedUser, startLink, unlink, viaLink } from './lib/link.js';
 import { addModel, isOllama, listModels, modelFile, pauseModel, projectorFile, removeModel, resumeModel, runsFromDisk, search, seesPictures, streams, variantsOf } from './lib/models.js';
 import { askOllama, canSee, emptyOllama, importOllama, proxyOllama } from './lib/ollama.js';
@@ -138,8 +139,44 @@ async function summarize(model, before, old, signal) {
   }
 }
 
+// Saves what the person wrote, in a new chat if there is none yet, and gives the chat's id.
+function saveQuestion(id, user, model, params, content, images) {
+  if (id) run('UPDATE chats SET updated = ?, model = ?, params = ? WHERE id = ?', Date.now(), model, JSON.stringify(params), id);
+  else {
+    id = Number(run('INSERT INTO chats (user_id, title, model, updated, params) VALUES (?, ?, ?, ?, ?)',
+      user.id, content.trim().replace(/\s+/g, ' ').slice(0, 80) || 'Picture', model, Date.now(), JSON.stringify(params)).lastInsertRowid);
+  }
+  run(`INSERT INTO messages (chat_id, role, content, images) VALUES (?, 'user', ?, ?)`, id, content, JSON.stringify(images));
+  return id;
+}
+
+async function makePicture(res, user, { id, params, content, shape }) {
+  if (pictureMaker.status !== 'ready') throw new UserError(409, 'The picture maker is not installed yet. The admin can install it on the Models page.');
+  if (!Object.hasOwn(SHAPES, shape)) throw new UserError(400, 'Choose a shape from the list.');
+  if (content.length > 4000) throw new UserError(413, 'Describe the picture in at most 4000 characters.');
+  const signal = abortOnClose(res);
+  id = saveQuestion(id, user, PICTURES, params, content, []);
+  res.writeHead(200, { 'content-type': 'application/x-ndjson', 'x-chat-id': id });
+  const tell = (part) => res.write(`${JSON.stringify(part)}\n`);
+  tell({ step: 0 });
+  try {
+    const made = await pictureMaker.make(content, shape, { signal, onStep: (step) => tell({ step }), before: async () => { await engine.makeRoom(); await emptyOllama(); } });
+    const text = 'Made with Z-Image-Turbo.';
+    if (get('SELECT 1 FROM chats WHERE id = ?', id)) {
+      run(`INSERT INTO messages (chat_id, role, content, images, model) VALUES (?, 'assistant', ?, ?, ?)`, id, text, JSON.stringify([made]), PICTURES);
+    }
+    tell({ picture: made, text });
+  } catch (e) {
+    if (!signal.aborted) {
+      if (!(e instanceof UserError)) console.error(e);
+      tell({ error: e instanceof UserError ? e.message : 'The picture could not be made.' });
+    }
+  }
+  res.end();
+}
+
 async function chat(req, res, user) {
-  const { chatId, model, content, images = [], params: sent } = await readJson(req, 12 << 20);
+  const { chatId, model, content, images = [], shape = 'square', params: sent } = await readJson(req, 12 << 20);
   const params = cleanParams(sent);
   // The page sends JPEG that it has already made smaller.
   if (!Array.isArray(images) || images.length > 4 || !images.every((i) => typeof i === 'string' && /^\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(i))) throw new UserError(400, 'Add at most 4 JPEG pictures.');
@@ -148,6 +185,10 @@ async function chat(req, res, user) {
   if (typeof model !== 'string') throw new UserError(400, 'Choose a model first.');
   const existing = chatId && ownChat(chatId, user);
   let id = existing?.id;
+  if (model === PICTURES) {
+    if (images.length) throw new UserError(400, 'The picture maker works from words only. Remove the picture.');
+    return makePicture(res, user, { id, params, content, shape });
+  }
   const earlier = id ? all('SELECT id, role, content, images FROM messages WHERE chat_id = ? AND id > ? ORDER BY id', id, existing.summary_to).map((m) => ({ ...m, images: JSON.parse(m.images) })) : [];
   const signal = abortOnClose(res);
   const { system: own, tools: wanted, chrome, ...options } = params;
@@ -156,7 +197,7 @@ async function chat(req, res, user) {
   const ollama = isOllama(model);
   const sees = ollama ? (images.length || earlier.some((m) => m.images.length)) && await canSee(model) : await seesPictures(model);
   if (images.length && !sees) throw new UserError(400, 'This model cannot see pictures. Choose one that can, or remove the picture.');
-  const history = [...earlier, { role: 'user', content, images }].map((m) => ({ id: m.id, role: m.role, content: m.content, ...(sees && m.images.length && { images: m.images }) }));
+  const history = [...earlier, { role: 'user', content, images }].map((m) => ({ id: m.id, role: m.role, content: m.content, ...(sees && m.role === 'user' && m.images.length && { images: m.images }) }));
   const gather = async () => ({ ...(wanted && await loadTools(ollama || sees)), ...(chrome && chromeTools()) });
   let tools = (wanted || chrome) && await gather();
   const system = [own, wanted && HINT, wanted && remembered(user.id), chrome && CHROME_HINT].filter(Boolean).join('\n\n');
@@ -184,12 +225,7 @@ async function chat(req, res, user) {
         : `The model could not answer. ${error?.message ?? error ?? ''}`);
     }
     // Saved only once the model accepts it, so a failed attempt leaves no half chat behind.
-    if (id) run('UPDATE chats SET updated = ?, model = ?, params = ? WHERE id = ?', Date.now(), model, JSON.stringify(params), id);
-    else {
-      id = Number(run('INSERT INTO chats (user_id, title, model, updated, params) VALUES (?, ?, ?, ?, ?)',
-        user.id, content.trim().replace(/\s+/g, ' ').slice(0, 80) || 'Picture', model, Date.now(), JSON.stringify(params)).lastInsertRowid);
-    }
-    run(`INSERT INTO messages (chat_id, role, content, images) VALUES (?, 'user', ?, ?)`, id, content, JSON.stringify(images));
+    id = saveQuestion(id, user, model, params, content, images);
     res.writeHead(200, { 'content-type': 'application/x-ndjson', 'x-chat-id': id });
     res.flushHeaders();
     let text = '';
@@ -339,6 +375,7 @@ const signedIn = {
     settings: Object.fromEntries(Object.keys(SETTINGS).map((key) => [key, setting(key)])),
     engine: { status: engine.status, done: engine.done, total: engine.total, error: engine.error },
     speech: { status: speech.status, done: speech.done, total: speech.total, error: speech.error, language: localLanguage() },
+    images: { status: pictureMaker.status, done: pictureMaker.done, total: pictureMaker.total, error: pictureMaker.error, id: PICTURES },
     gpus: engine.gpus,
     memory: totalmem(),
     models: listModels(),
@@ -474,6 +511,7 @@ const signedIn = {
     send(res, 200, variants.map(({ id, label, size }) => ({ id, label, size, disk })));
   },
   'POST /api/engine': (req, res, user) => { needsAdmin(user); engine.install().catch((e) => { engine.error = e.message; }); send(res, 202, OK); },
+  'POST /api/images': (req, res, user) => { needsAdmin(user); pictureMaker.install().catch((e) => { pictureMaker.error = e.message; }); send(res, 202, OK); },
   'POST /api/speech': (req, res, user) => { needsAdmin(user); speech.install().catch((e) => { speech.error = e.message; }); send(res, 202, OK); },
   'POST /api/hear': async (req, res, user, query) => {
     const signal = abortOnClose(res);
