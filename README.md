@@ -4,15 +4,54 @@ Run AI models on your own computer. Find a model on Hugging Face, download it, a
 
 ## Start
 
-You need [Node.js](https://nodejs.org) 24 or newer. There is nothing else to install.
+### Windows
 
-Download Titanium from https://github.com/CitlerX/titanium with Code, Download ZIP, and unpack it. Open a terminal in the folder that holds `server.js` and run:
+1. Install [Node.js](https://nodejs.org) 24 or newer.
+2. Open PowerShell from the Start menu and run these one at a time, in this order. Go to your own folder:
+
+   ```powershell
+   cd ~
+   ```
+
+3. Download Titanium:
+
+   ```powershell
+   curl.exe -L -o titanium.zip https://github.com/CitlerX/titanium/archive/refs/heads/main.zip
+   ```
+
+4. Unpack it:
+
+   ```powershell
+   C:\Windows\System32\tar.exe -xf titanium.zip
+   ```
+
+5. Go into the new folder:
+
+   ```powershell
+   cd ~\titanium-main
+   ```
+
+6. Start it:
+
+   ```powershell
+   node server.js
+   ```
+
+Titanium runs until you close that window. Next time, only steps 5 and 6 are needed. `Cannot find module ... server.js` means that step 5 was left out.
+
+To update, close the window, open a new one and do steps 2 to 6 again. Do not delete `titanium-main` first: your accounts, chats and models are in its `data` folder. If you unpacked it somewhere else before, such as Downloads, move that `titanium-main` to your own folder first.
+
+### macOS and Linux
+
+Install Node.js 24 or newer, then:
 
 ```
+git clone https://github.com/CitlerX/titanium.git
+cd titanium
 node server.js
 ```
 
-On Windows, open that folder in File Explorer, type `powershell` in the address bar and press Enter to get the terminal. Titanium runs until you close that window.
+### First use
 
 Open http://localhost:3000 and create the first account, which becomes the admin. On the Models page, install the engine ([llama.cpp](https://github.com/ggml-org/llama.cpp), about 30 MB), then download a model.
 
