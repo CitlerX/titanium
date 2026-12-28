@@ -1,0 +1,546 @@
+import { randomUUID } from 'node:crypto';
+import { STATUS_CODES, createServer } from 'node:http';
+import { readFile, rm } from 'node:fs/promises';
+import { hostname, totalmem } from 'node:os';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { apiKeyUser, changePassword, createApiKey, endSession, rename, resetPassword, sessionUser, signIn, signUp, startSession } from './lib/auth.js';
+import { chromeStatus, closeChrome, useChrome } from './lib/chrome.js';
+import { acceptComputer, addComputer, addComputerAs, createCode, dropCode, forgetAccount, forward, listComputers, removeComputer } from './lib/computers.js';
+import { DATA, all, get, run, saveSetting, setting } from './lib/db.js';
+import { engine } from './lib/engine.js';
+import { UserError } from './lib/errors.js';
+import { checkLink, linkOf, linkStatus, linkTo, linkedUser, startLink, unlink, viaLink } from './lib/link.js';
+import { addModel, isOllama, listModels, modelFile, pauseModel, removeModel, resumeModel, search, streams, variantsOf } from './lib/models.js';
+import { askOllama, importOllama, proxyOllama } from './lib/ollama.js';
+import { cleanParams, thinkingOptions } from './lib/params.js';
+import { phoneOff, phoneOn, phoneStatus } from './lib/phone.js';
+import { MAX_BYTES, localLanguage, speech } from './lib/speech.js';
+import { CHROME_HINT, HINT, chromeTools, describe, forget, loadTools, memories, remembered, reply, useTool } from './lib/tools.js';
+import { lines } from './public/lines.js';
+
+const PORT = Number(process.env.PORT ?? 3000);
+const STATIC = {
+  '/': ['index.html', 'text/html'],
+  '/style.css': ['style.css', 'text/css'],
+  '/app.js': ['app.js', 'text/javascript'],
+  '/glass.js': ['glass.js', 'text/javascript'],
+  '/markdown.js': ['markdown.js', 'text/javascript'],
+  '/settings.js': ['settings.js', 'text/javascript'],
+  '/params.js': ['params.js', 'text/javascript'],
+  '/mic.js': ['mic.js', 'text/javascript'],
+  '/tour.js': ['tour.js', 'text/javascript'],
+  '/lines.js': ['lines.js', 'text/javascript'],
+  '/icon.svg': ['icon.svg', 'image/svg+xml'],
+};
+
+function send(res, status, body) {
+  res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+}
+
+async function readBody(req, limit, problem) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw new UserError(413, problem);
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+async function readJson(req, limit = 1 << 20) {
+  const text = (await readBody(req, limit, 'That message is too long.')).toString();
+  try {
+    const body = JSON.parse(text || '{}');
+    if (body && typeof body === 'object') return body;
+  } catch { /* answered below */ }
+  throw new UserError(400, 'The request is not valid JSON.');
+}
+
+async function* llamaParts(body) {
+  const calls = []; // arrive in pieces
+  for await (const line of lines(body)) {
+    if (!line.startsWith('data: {')) continue;
+    const { choices, error, timings, usage } = JSON.parse(line.slice(6));
+    if (error) throw new Error(error.message);
+    for (const { index = 0, id, function: f } of choices?.[0]?.delta?.tool_calls ?? []) {
+      calls[index] ??= { id: '', name: '', args: '' };
+      calls[index].id ||= id ?? '';
+      calls[index].name += f?.name ?? '';
+      calls[index].args += f?.arguments ?? '';
+    }
+    yield { text: choices?.[0]?.delta?.content, reasoning: choices?.[0]?.delta?.reasoning_content, tokens: timings?.predicted_n ?? usage?.completion_tokens };
+  }
+  const values = (json) => { try { return JSON.parse(json || '{}'); } catch { return null; } };
+  if (calls.length) yield { calls: calls.filter(Boolean).map(({ id, name, args }) => ({ id, name, args: values(args) })) };
+}
+
+// Sends a request to the model, loading it first. The caller must call release().
+// `build` makes the body once it is known what the model can do.
+async function ask(path, model, build, signal) {
+  const { url, key, caps, release } = await engine.acquire(model, modelFile(model));
+  try {
+    const answer = await fetch(url + path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+      body: JSON.stringify(build(caps)),
+      signal,
+    });
+    return { answer, release, parts: llamaParts };
+  } catch (e) {
+    release();
+    throw e;
+  }
+}
+
+function abortOnClose(res) {
+  const abort = new AbortController();
+  res.on('close', () => abort.abort());
+  return abort.signal;
+}
+
+const mayUseTools = (req, user) => user.role === 'admin' && !req.open && !viaLink(req);
+
+const ownChat = (id, user) => {
+  const chat = get('SELECT * FROM chats WHERE id = ? AND user_id = ?', Number(id) || 0, user.id);
+  if (!chat) throw new UserError(404, 'That chat does not exist.');
+  return chat;
+};
+
+async function chat(req, res, user) {
+  const { chatId, model, content, params: sent } = await readJson(req);
+  const params = cleanParams(sent);
+  if (typeof content !== 'string' || !content.trim()) throw new UserError(400, 'Write a message first.');
+  if (typeof model !== 'string') throw new UserError(400, 'Choose a model first.');
+  let id = chatId && ownChat(chatId, user).id;
+  const history = id ? all('SELECT role, content FROM messages WHERE chat_id = ? ORDER BY id', id) : [];
+  const signal = abortOnClose(res);
+  const { system: own, tools: wanted, chrome, ...options } = params;
+  // Tools reach the whole computer, so they are for admins, and never over the public address or a shared link.
+  if (wanted && !mayUseTools(req, user)) throw new UserError(403, 'Computer tools only work for the admin, on this computer or over your own Tailscale network. Turn them off to chat here.');
+  const gather = async () => ({ ...(wanted && await loadTools(isOllama(model))), ...(chrome && chromeTools()) });
+  let tools = (wanted || chrome) && await gather();
+  const system = [own, wanted && HINT, wanted && remembered(user.id), chrome && CHROME_HINT].filter(Boolean).join('\n\n');
+  const { thinking, ...sampling } = options;
+  const messages = [...(system ? [{ role: 'system', content: system }] : []), ...history, { role: 'user', content }];
+  const request = () => (isOllama(model)
+    ? askOllama(model, messages, { ...options, ...(tools && { tools: describe(tools) }) }, signal)
+    : ask('/v1/chat/completions', model,
+      (caps) => ({ model, stream: true, stream_options: { include_usage: true }, messages, ...(tools && { tools: describe(tools) }), ...sampling, ...thinkingOptions(thinking, caps) }), signal));
+  let { answer, release, parts } = await request();
+  try {
+    if (!answer.ok) {
+      const { error } = await answer.json().catch(() => ({}));
+      throw new UserError(502, error?.type === 'exceed_context_size_error' || error?.code === 'context_length_exceeded'
+        ? 'This chat is longer than the model can read. Start a new chat, or raise the context length in Settings.'
+        : `The model could not answer. ${error?.message ?? error ?? ''}`);
+    }
+    // Saved only once the model accepts it, so a failed attempt leaves no half chat behind.
+    if (id) run('UPDATE chats SET updated = ?, model = ?, params = ? WHERE id = ?', Date.now(), model, JSON.stringify(params), id);
+    else {
+      id = Number(run('INSERT INTO chats (user_id, title, model, updated, params) VALUES (?, ?, ?, ?, ?)',
+        user.id, content.trim().replace(/\s+/g, ' ').slice(0, 80), model, Date.now(), JSON.stringify(params)).lastInsertRowid);
+    }
+    run(`INSERT INTO messages (chat_id, role, content) VALUES (?, 'user', ?)`, id, content);
+    res.writeHead(200, { 'content-type': 'application/x-ndjson', 'x-chat-id': id });
+    res.flushHeaders();
+    let text = '';
+    let reasoning = '';
+    let exact = 0;
+    let pieces = 0; // about one per token, for answers that are stopped before the real count arrives
+    try {
+      const tell = (part) => res.write(`${JSON.stringify(part)}\n`);
+      const pages = []; // tool messages that hold a web page
+      for (let round = 1; ; round++) {
+        const calls = [];
+        const before = exact;
+        let said = '';
+        for await (const part of parts(answer.body)) {
+          if (part.tokens) exact = before + part.tokens;
+          if (part.calls) calls.push(...part.calls);
+          if (!part.text && !part.reasoning) continue;
+          said += part.text ?? '';
+          text += part.text ?? '';
+          reasoning += part.reasoning ?? '';
+          pieces++;
+          tell({ text: part.text, reasoning: part.reasoning });
+        }
+        if (!tools || !calls.length) break;
+        if (round > 40) { // a model can go in circles
+          text += '\n\nStopped after 40 steps.';
+          tell({ text: '\n\nStopped after 40 steps.' });
+          break;
+        }
+        release(); // the model is free while a person decides
+        const ollama = isOllama(model);
+        messages.push({ role: 'assistant', content: said, tool_calls: calls.map(({ id: callId, name, args }) => (ollama
+          ? { function: { name, arguments: args } }
+          : { id: callId, type: 'function', function: { name, arguments: JSON.stringify(args ?? {}) } })) });
+        const pictures = [];
+        let steps = 0;
+        for (const call of calls) {
+          // Numbers on a page or a screen are only right until the next step.
+          const step = call.name.startsWith('chrome_') || (Object.hasOwn(tools, call.name) && tools[call.name].step);
+          const result = step && steps++
+            ? { text: 'Not done. Take one step at a time, and use the numbers from the newest list.' }
+            : await useTool(tools, call, { userId: user.id, signal, tell });
+          signal.throwIfAborted();
+          const log = `\n\n**${call.name}** ${JSON.stringify(call.args).slice(0, 300)}: ${result.text.slice(0, 300)}\n\n`;
+          reasoning += log;
+          tell({ reasoning: log });
+          messages.push({ role: 'tool', content: result.text, ...(ollama ? { tool_name: call.name } : { tool_call_id: call.id }) });
+          if (step) pages.push(messages.at(-1));
+          if (result.image && ollama) pictures.push(result.image);
+        }
+        // Whole web pages fill the context fast, so only the newest two stay.
+        for (const m of pages.splice(0, pages.length - 2)) m.content = `${m.content.split('\n', 1)[0].slice(0, 200)}\n(What it showed then is left out.)`; // the first line says what was done
+        if (pictures.length) {
+          for (const m of messages) delete m.images; // only the newest picture matters, and each one fills the context
+          messages.push({ role: 'user', content: 'Here is the picture.', images: pictures.slice(-1) });
+        }
+        if (said) {
+          text += '\n\n';
+          tell({ text: '\n\n' });
+        }
+        tools = await gather(); // it may just have made one
+        ({ answer, release, parts } = await request());
+        if (!answer.ok) throw new Error(`The model refused: ${await answer.text()}`);
+      }
+    } catch (e) {
+      if (!signal.aborted) {
+        console.error(e);
+        res.write(`${JSON.stringify({ error: 'The model stopped before it finished.' })}\n`);
+      }
+    }
+    // The chat may have been deleted while the model was writing.
+    if ((text || reasoning) && get('SELECT 1 FROM chats WHERE id = ?', id)) {
+      run(`INSERT INTO messages (chat_id, role, content, reasoning, model, tokens) VALUES (?, 'assistant', ?, ?, ?, ?)`,
+        id, text, reasoning, model, exact || pieces);
+    }
+    res.end();
+  } finally {
+    release();
+  }
+}
+
+// The OpenAI-compatible API, for other programs.
+async function openai(req, res, path) {
+  const user = apiKeyUser(req);
+  if (!user) throw new UserError(401, 'Send an API key from Titanium settings as a Bearer token.');
+  needsHere(user);
+  if (req.method === 'GET' && path === '/v1/models') {
+    const ready = listModels().filter((m) => m.status === 'ready');
+    return send(res, 200, { object: 'list', data: ready.map((m) => ({ id: m.id, object: 'model', owned_by: m.id.split('/')[0] })) });
+  }
+  if (req.method !== 'POST' || !['/v1/chat/completions', '/v1/completions'].includes(path)) throw new UserError(404, 'Unknown endpoint.');
+  const signal = abortOnClose(res);
+  const body = await readJson(req, 32 << 20);
+  const { answer, release } = isOllama(body.model) ? await proxyOllama(path, body, signal) : await ask(path, body.model, () => body, signal);
+  try {
+    res.writeHead(answer.status, { 'content-type': answer.headers.get('content-type') ?? 'application/json' });
+    await pipeline(Readable.fromWeb(answer.body), res);
+  } catch (e) {
+    if (!signal.aborted) throw e;
+  } finally {
+    release();
+  }
+}
+
+const needsAdmin = (user) => {
+  if (user.role !== 'admin') throw new UserError(403, 'Only the admin can do that.');
+};
+// Some accounts only pass through here to reach their own computers.
+const mayUseHere = (user) => user.role === 'admin' || user.here === 1;
+const needsHere = (user) => {
+  if (!mayUseHere(user)) throw new UserError(403, 'Your account cannot use this computer. Choose one of your own, or ask the admin.');
+};
+const ANYONE = new Set(['POST /api/signout', 'POST /api/password', 'POST /api/profile',
+  'GET /api/computers', 'POST /api/computers/code', 'DELETE /api/computers']);
+const OK = { ok: true };
+
+const whole = (min, max) => (v) => (Number.isInteger(v) && v >= min && v <= max ? v : null);
+const SETTINGS = {
+  context: ['Choose a context length from the list.', whole(2048, 1 << 20)],
+  keepMinutes: ['Choose a time from the list.', whole(0, 1440)],
+  signups: ['Choose on or off.', whole(0, 1)],
+  chrome: ['Choose on or off.', whole(0, 1)],
+  ollamaUrl: ['Enter an address such as http://127.0.0.1:11434.', (v) => (/^https?:$/.test(URL.parse(v)?.protocol) ? URL.parse(v).origin : null)],
+};
+
+// Admins act on other people only, so there is always at least one admin left.
+const otherUser = (id, admin) => {
+  if (Number(id) === admin.id) throw new UserError(400, 'You cannot do that to your own account.');
+  const user = get('SELECT id FROM users WHERE id = ?', Number(id) || 0);
+  if (!user) throw new UserError(404, 'That account does not exist.');
+  return user.id;
+};
+
+const usage = (where, ...args) => all(`
+  SELECT users.name AS user, coalesce(nullif(messages.model, ''), chats.model) AS model, count(*) AS answers, sum(messages.tokens) AS tokens
+  FROM messages JOIN chats ON chats.id = chat_id JOIN users ON users.id = user_id
+  WHERE messages.role = 'assistant' ${where} GROUP BY 1, 2 ORDER BY tokens DESC, answers DESC`, ...args);
+
+function download(res, name, type, body) {
+  res.writeHead(200, { 'content-type': type, 'content-disposition': `attachment; filename="${name}"` }).end(body);
+}
+
+const signedIn = {
+  'GET /api/state': (req, res, user) => send(res, 200, {
+    user: { name: user.name, email: user.email, role: user.role, tools: mayUseTools(req, user), hasKey: !!user.has_key, params: JSON.parse(user.params) },
+    settings: Object.fromEntries(Object.keys(SETTINGS).map((key) => [key, setting(key)])),
+    engine: { status: engine.status, done: engine.done, total: engine.total, error: engine.error },
+    speech: { status: speech.status, done: speech.done, total: speech.total, error: speech.error, language: localLanguage() },
+    gpus: engine.gpus,
+    memory: totalmem(),
+    models: listModels(),
+    loaded: engine.loaded,
+    loading: engine.loading,
+    ...(viaLink(req) && { remote: true }),
+  }),
+  'POST /api/signout': (req, res) => { endSession(req, res); send(res, 200, OK); },
+  'POST /api/params': async (req, res, user) => {
+    run('UPDATE users SET params = ? WHERE id = ?', JSON.stringify(cleanParams(await readJson(req))), user.id);
+    send(res, 200, OK);
+  },
+  'POST /api/profile': async (req, res, user) => { rename(user.id, (await readJson(req)).name); send(res, 200, OK); },
+  'POST /api/password': async (req, res, user) => { await changePassword(req, user, await readJson(req)); dropCode(user.id); send(res, 200, OK); },
+  'POST /api/settings': async (req, res, user) => {
+    needsAdmin(user);
+    const changes = [];
+    for (const [key, value] of Object.entries(await readJson(req))) {
+      if (!Object.hasOwn(SETTINGS, key)) throw new UserError(400, 'Unknown setting.');
+      const [problem, check] = SETTINGS[key];
+      const checked = check(value);
+      if (checked === null) throw new UserError(400, problem);
+      if (key === 'chrome' && checked && req.open) throw new UserError(403, 'Turn this on at the computer itself.');
+      changes.push([key, checked]);
+    }
+    for (const change of changes) saveSetting(...change);
+    if (!setting('chrome')) closeChrome();
+    send(res, 200, OK);
+  },
+  'GET /api/chrome': (req, res, user) => { needsAdmin(user); send(res, 200, chromeStatus()); },
+  'POST /api/chrome': async (req, res, user) => { needsAdmin(user); send(res, 200, await useChrome(await readJson(req))); },
+  'POST /api/key': (req, res, user) => send(res, 200, { key: createApiKey(user.id) }),
+  'POST /api/chat': chat,
+  // A choice about a tool, or what Chrome showed after a step.
+  'POST /api/tool': async (req, res, user) => {
+    const { id, choice, result } = await readJson(req);
+    if (!reply(id, user.id, result ?? choice, mayUseTools(req, user))) throw new UserError(404, 'That question is no longer open.');
+    send(res, 200, OK);
+  },
+  'GET /api/chats': (req, res, user, query) => send(res, 200, all('SELECT id, title FROM chats WHERE user_id = ? AND archived = ? ORDER BY updated DESC', user.id, query.has('archived') ? 1 : 0)),
+  'POST /api/chat/archive': async (req, res, user, query) => {
+    run('UPDATE chats SET archived = ? WHERE id = ?', (await readJson(req)).archived ? 1 : 0, ownChat(query.get('id'), user).id);
+    send(res, 200, OK);
+  },
+  'GET /api/chat': (req, res, user, query) => {
+    const { id, title, model, params } = ownChat(query.get('id'), user);
+    send(res, 200, { id, title, model, params: JSON.parse(params), messages: all('SELECT role, content, reasoning FROM messages WHERE chat_id = ? ORDER BY id', id) });
+  },
+  'DELETE /api/chat': (req, res, user, query) => {
+    run('DELETE FROM chats WHERE id = ?', ownChat(query.get('id'), user).id);
+    send(res, 200, OK);
+  },
+  'GET /api/memories': (req, res, user) => send(res, 200, memories(user.id)),
+  'DELETE /api/memories': (req, res, user, query) => { forget(user.id, query.get('id')); send(res, 200, OK); },
+  'DELETE /api/chats': (req, res, user) => { run('DELETE FROM chats WHERE user_id = ?', user.id); send(res, 200, OK); },
+  'GET /api/export': (req, res, user) => download(res, 'titanium-chats.json', 'application/json', JSON.stringify(
+    all('SELECT id, title, model, updated, archived FROM chats WHERE user_id = ? ORDER BY id', user.id).map(({ id, updated, archived, ...chat }) => ({
+      ...chat, archived: !!archived, updated: new Date(updated).toISOString(),
+      messages: all('SELECT role, content, reasoning FROM messages WHERE chat_id = ? ORDER BY id', id),
+    })), null, 2)),
+  'GET /api/usage': (req, res, user) => send(res, 200, usage('AND users.id = ?', user.id)),
+  'GET /api/analytics': (req, res, user) => { needsAdmin(user); send(res, 200, usage('')); },
+  'GET /api/backup': async (req, res, user) => {
+    needsAdmin(user);
+    const copy = join(DATA, `backup-${randomUUID()}.db`);
+    try {
+      run('VACUUM INTO ?', copy);
+      download(res, 'titanium-backup.db', 'application/octet-stream', await readFile(copy));
+    } finally {
+      await rm(copy, { force: true });
+    }
+  },
+  'GET /api/users': (req, res, user) => {
+    needsAdmin(user);
+    send(res, 200, all('SELECT id, name, email, role, here, (SELECT count(*) FROM chats WHERE user_id = users.id) AS chats FROM users ORDER BY id'));
+  },
+  'POST /api/users': async (req, res, user) => {
+    needsAdmin(user);
+    const person = await readJson(req);
+    await signUp(person, person.here === true);
+    send(res, 200, OK);
+  },
+  'POST /api/users/here': async (req, res, user) => {
+    needsAdmin(user);
+    const { id, here } = await readJson(req);
+    run('UPDATE users SET here = ? WHERE id = ?', here === true ? 1 : 0, otherUser(id, user));
+    send(res, 200, OK);
+  },
+  'POST /api/users/role': async (req, res, user) => {
+    needsAdmin(user);
+    const { id, admin } = await readJson(req);
+    run('UPDATE users SET role = ? WHERE id = ?', admin ? 'admin' : 'user', otherUser(id, user));
+    send(res, 200, OK);
+  },
+  'POST /api/users/password': async (req, res, user) => {
+    needsAdmin(user);
+    const { id, password } = await readJson(req);
+    await resetPassword(otherUser(id, user), password);
+    dropCode(Number(id));
+    send(res, 200, OK);
+  },
+  'DELETE /api/users': (req, res, user, query) => {
+    needsAdmin(user);
+    const id = otherUser(query.get('id'), user);
+    run('DELETE FROM users WHERE id = ?', id);
+    forgetAccount(id);
+    checkLink();
+    send(res, 200, OK);
+  },
+  'GET /api/computers': (req, res, user) => send(res, 200, {
+    user: { name: user.name, email: user.email, role: user.role },
+    here: mayUseHere(user) ? { name: hostname() } : null,
+    computers: listComputers(user),
+    link: mayUseHere(user) ? linkOf(user.id) : null,
+  }),
+  'POST /api/computers/code': (req, res, user) => send(res, 200, createCode(user)),
+  'DELETE /api/computers': (req, res, user, query) => { removeComputer(query.get('id'), user); send(res, 200, OK); },
+  'GET /api/hub': (req, res, user) => { needsAdmin(user); send(res, 200, linkStatus()); },
+  'POST /api/hub': async (req, res, user) => { needsAdmin(user); await linkTo(await readJson(req), user); send(res, 200, OK); },
+  'DELETE /api/hub': (req, res, user) => { needsAdmin(user); unlink(); send(res, 200, OK); },
+  'POST /api/ollama': async (req, res, user) => { needsAdmin(user); send(res, 200, { count: await importOllama() }); },
+  'GET /api/phone': async (req, res, user) => { needsAdmin(user); send(res, 200, await phoneStatus()); },
+  'POST /api/phone': async (req, res, user) => {
+    needsAdmin(user);
+    const { on, open } = await readJson(req);
+    send(res, 200, (on ? await phoneOn(server.address().port, open === true) : await phoneOff()) ?? OK);
+  },
+  'GET /api/search': async (req, res, user, query) => send(res, 200, await search((query.get('q') ?? '').trim().slice(0, 200))),
+  'GET /api/variants': async (req, res, user, query) => {
+    const repo = query.get('repo') ?? '';
+    const variants = await variantsOf(repo); // also checks the name
+    const disk = await streams(repo);
+    send(res, 200, variants.map(({ id, label, size }) => ({ id, label, size, disk })));
+  },
+  'POST /api/engine': (req, res, user) => { needsAdmin(user); engine.install().catch((e) => { engine.error = e.message; }); send(res, 202, OK); },
+  'POST /api/speech': (req, res, user) => { needsAdmin(user); speech.install().catch((e) => { speech.error = e.message; }); send(res, 202, OK); },
+  'POST /api/hear': async (req, res, user, query) => {
+    const signal = abortOnClose(res);
+    const sound = await readBody(req, MAX_BYTES, 'That recording is too long. Record up to 5 minutes at a time.');
+    send(res, 200, { text: await speech.hear(sound, query.get('language') ?? 'auto', signal) });
+  },
+  'POST /api/unload': async (req, res, user) => { needsAdmin(user); await engine.unload(); send(res, 200, OK); },
+  'POST /api/models': async (req, res, user) => {
+    needsAdmin(user);
+    const { repo, id } = await readJson(req);
+    await addModel(repo, id);
+    send(res, 202, OK);
+  },
+  'POST /api/models/pause': async (req, res, user, query) => { needsAdmin(user); await pauseModel(query.get('id')); send(res, 200, OK); },
+  'POST /api/models/resume': async (req, res, user, query) => { needsAdmin(user); await resumeModel(query.get('id') ?? ''); send(res, 202, OK); },
+  'DELETE /api/models': async (req, res, user, query) => { needsAdmin(user); await removeModel(query.get('id') ?? ''); send(res, 200, OK); },
+};
+
+function checkSource(req) {
+  // Only this computer's own names: stops web pages that point their domain at 127.0.0.1.
+  const host = req.headers.host ?? '';
+  const viaPhone = host !== '' && host === setting('phoneHost'); // Tailscale's https address, see lib/phone.js
+  // Tailscale names the person behind requests from the owner's network and removes that header from all others.
+  req.open = viaPhone && !req.headers['tailscale-user-login'];
+  if (!viaPhone && !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host)) throw new UserError(403, 'Open Titanium at localhost.');
+  // SameSite cookies do not separate localhost ports, so other local web apps are refused here.
+  const { origin } = req.headers;
+  if (origin && origin !== `${viaPhone ? 'https' : 'http'}://${host}`) throw new UserError(403, 'Requests from other sites are not allowed.');
+  return viaPhone;
+}
+
+async function handle(req, res) {
+  const viaPhone = checkSource(req);
+  const url = URL.parse(req.url, 'http://localhost');
+  if (!url) throw new UserError(400, 'The address is not valid.');
+  const { pathname: path, searchParams: query } = url;
+  const route = `${req.method} ${path}`;
+  // First of all, so nothing below is reachable through the link unless linkedUser() allows this exact route.
+  if (viaLink(req)) {
+    const user = linkedUser(req, route);
+    needsHere(user);
+    return signedIn[route](req, res, user, query);
+  }
+  if (path.startsWith('/v1/')) return openai(req, res, path);
+  if (req.method === 'GET' && Object.hasOwn(STATIC, path)) {
+    const [file, type] = STATIC[path];
+    const body = await readFile(join(import.meta.dirname, 'public', file));
+    return res.writeHead(200, { 'content-type': `${type}; charset=utf-8`, 'cache-control': 'no-cache' }).end(body);
+  }
+  if (route === 'GET /api/setup') {
+    return send(res, 200, { firstRun: !get('SELECT 1 FROM users'), signups: !!setting('signups') && !req.open });
+  }
+  if (route === 'POST /api/signup' || route === 'POST /api/signin') {
+    if (route.endsWith('up') && (req.open || (!setting('signups') && get('SELECT 1 FROM users')))) throw new UserError(403, 'New accounts are turned off. Ask the admin to add you.');
+    const body = await readJson(req, 10_000);
+    startSession(res, await (route.endsWith('up') ? signUp(body) : signIn(body, req.open)));
+    if (viaPhone) res.setHeader('set-cookie', `${res.getHeader('set-cookie')}; Secure`);
+    return send(res, 200, OK);
+  }
+  // A new computer: the account from the shared link becomes the admin here, with the same password.
+  if (route === 'POST /api/join') {
+    if (req.open || get('SELECT 1 FROM users')) throw new UserError(403, 'This Titanium is already set up. Sign in, then open Settings, Computers.');
+    const { address, email, password } = await readJson(req, 10_000);
+    startSession(res, await linkTo({ address, email: email ?? '', password }, null, signUp));
+    if (viaPhone) res.setHeader('set-cookie', `${res.getHeader('set-cookie')}; Secure`);
+    return send(res, 200, OK);
+  }
+  if (route === 'POST /api/link') {
+    const body = await readJson(req, 10_000);
+    return send(res, 200, body.email === undefined ? addComputer(body, req.open) : await addComputerAs(body, req.open));
+  }
+  const [, computer, rest] = /^\/pc\/(\d+)(\/api\/.*)$/.exec(path) ?? [];
+  if (!computer && !Object.hasOwn(signedIn, route)) throw new UserError(404, 'Not found.');
+  const user = sessionUser(req);
+  if (!user) throw new UserError(401, 'Sign in to continue.');
+  if (computer) return forward(req, res, user, computer, rest + url.search);
+  if (!ANYONE.has(route)) needsHere(user);
+  return signedIn[route](req, res, user, query);
+}
+
+// Other programs may offer an upgrade such as h2c; it is ignored and they get a normal answer. Needs Node 24.9, older ones refuse it.
+export const server = createServer({ shouldUpgradeCallback: (req) => req.url === '/api/link' }, (req, res) => {
+  res.setHeader('content-security-policy', "default-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
+  res.setHeader('x-content-type-options', 'nosniff');
+  res.setHeader('referrer-policy', 'no-referrer');
+  handle(req, res).catch((e) => {
+    if (res.destroyed) return;
+    if (!(e instanceof UserError)) console.error(e);
+    if (res.headersSent) return res.destroy();
+    const message = e instanceof UserError ? e.message : 'Something went wrong. The terminal running Titanium shows the details.';
+    // Same shape as OpenAI errors, so API clients can show the message.
+    send(res, e.status ?? 500, { error: { message } });
+  });
+});
+
+// Only other computers connect this way.
+server.on('upgrade', (req, socket, head) => {
+  socket.on('error', () => {});
+  try {
+    checkSource(req);
+    if (req.method !== 'GET' || req.url !== '/api/link' || req.headers.upgrade.toLowerCase() !== 'titanium') throw new UserError(400, 'Unknown upgrade.');
+    acceptComputer(req, socket, head);
+  } catch (e) {
+    if (!(e instanceof UserError)) console.error(e);
+    const status = e.status ?? 500;
+    socket.end(`HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`, () => socket.destroy());
+  }
+});
+
+server.on('error', (e) => {
+  console.error(e.code === 'EADDRINUSE' ? `Port ${PORT} is already in use. Set PORT to another number.` : e);
+  process.exit(1);
+});
+server.listen(PORT, '127.0.0.1', () => {
+  console.log(`Titanium is running at http://localhost:${server.address().port}`);
+  startLink(server.address().port);
+});

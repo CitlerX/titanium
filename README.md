@@ -1,0 +1,122 @@
+# Titanium
+
+Run AI models on your own computer. Find a model on Hugging Face, download it, and chat with it in your browser. Nothing you write leaves the machine, unless you connect it to a shared address (see below).
+
+## Start
+
+You need [Node.js](https://nodejs.org) 24 or newer. There is nothing else to install.
+
+Download Titanium from https://github.com/CitlerX/titanium with Code, Download ZIP, and unpack it. Open a terminal in that folder and run:
+
+```
+npm start
+```
+
+Open http://localhost:3000 and create the first account, which becomes the admin. On the Models page, install the engine ([llama.cpp](https://github.com/ggml-org/llama.cpp), about 30 MB), then download a model.
+
+Ready-made engines exist for Windows and Linux (x64 and ARM, using Vulkan for NVIDIA, AMD and Intel graphics) and for Macs with Apple silicon. On other machines, build llama.cpp and set `LLAMA_SERVER`.
+
+## Accounts
+
+The admin installs the engine and downloads, deletes and unloads models. Everyone else can chat. Each person sees only their own chats. Only the admin can add people, under Settings, Users, unless new accounts are allowed under Authentication. The admin can set a new password for someone who forgot theirs, but nobody can do that for the admin.
+
+Titanium only accepts connections from the computer it runs on, and through Tailscale if you turn on phone access.
+
+## Use it from your phone
+
+Install [Tailscale](https://tailscale.com/download) on the computer and the phone, and sign in to the same account on both. Then choose Phone access in the menu under your name and turn it on. You get an https address that works at home and away, but only on devices in your Tailscale network. The computer must be on and awake.
+
+To sign in without the Tailscale app, press Open to the internet on the same page. Anyone can then reach the sign-in page, and the address can be found in public certificate lists, so give every account a long password that is used nowhere else. From the internet, ten wrong passwords block that email for 15 minutes, and new accounts cannot be created.
+
+## Share one address
+
+One Titanium can be the hub: the address that everybody opens. Each person signs in there and uses their own computer. Turn on phone access on the hub first, because the other computers need its https address.
+
+1. The hub's admin adds each person under Settings, Users. Leave "May use this computer" off, and that person can use only computers they connect themselves. Turn it on to let them chat with the models on the hub too.
+2. On their own computer the person starts Titanium. If it is new there, they choose “I already have an account on another computer” and enter the shared address, their email and their password. The same account is then the admin there.
+3. If Titanium is already set up there, they sign in as its admin, open Settings, Computers and enter the same things. A code from Settings, Computers at the shared address, which works once for 10 minutes, can be used in place of the password.
+
+At the shared address they then choose between their computers. On the computer itself, “My other computers” in the same list goes there. Each computer keeps its own copy of the password, so a password changed in one place is not changed in the other.
+
+That computer calls out to the hub, so it needs no open port. If the address is only for your Tailscale network, it does need Tailscale. Models and chats stay on it. With more than one computer, you choose which to use. The hub and the computer you use must both be on and awake.
+
+Everything you write and every answer passes through the hub, and its owner could read it. Connect only to a hub whose owner you trust. The hub cannot change accounts, passwords or settings on your computer. It can use, download and delete models there, and read, add and delete the chats of the account that made the connection.
+
+## Let the model use Chrome on one of your computers
+
+The model can run on one computer and use Chrome on another, so the web pages do not take memory from the model.
+
+1. On the computer with Chrome, open Settings, Computers and turn on “Let models use Chrome on this computer”.
+2. Press the computer button beside the message field. Choose where the model runs, and where it may use Chrome.
+
+It is a separate Chrome window with its own profile in `data/chrome`, without your sign-ins, bookmarks and history. The model opens pages, clicks and types without asking. It cannot type into password fields, download files, or open pages on your own network. Chrome closes after ten minutes without use. Keep the page with the chat open while the model works: it carries the steps between the two computers.
+
+A web page can try to trick a model into clicking something or sending text from your chat and files to a stranger. Press Stop if it does something you did not ask for, and leave Computer tools off when you do not need them together with Chrome. You need a model that can use tools, and very small ones often fail.
+
+## Let the model use your computer
+
+The screen button next to the microphone lets the model work with files, web pages, programs, the mouse and the keyboard, and make new tools for itself. It asks before it makes, moves or deletes files, before each use of a tool it made itself for changing files, and before commands that are not known to leave files alone. Everything else happens without asking, also changes inside a file, clicks and typing. A click or typed text can delete files in another program, and Titanium cannot tell. Read a command or a new tool before you allow it: it runs with all your rights.
+
+- Only the admin can use this, on the computer itself or over your own Tailscale network. It is off on the public address and through a shared link.
+- It can find and search files, read, change, move and delete them, look at pictures and the screen, use the mouse and keyboard, run PowerShell, show a plan, ask you a question, and remember facts for later chats. You can remove those facts under Settings, Personalization. If a tool is missing, it can write one.
+- It searches the web through Chrome, so choose a computer for Chrome too if you want that.
+- Deleted files go to the recycle bin. The previous version of a changed file is kept in `data/undo`, and new tools are in `data/tools`.
+- The screen, mouse and keyboard tools need Windows. The model gets the buttons, fields and text of the window in front from Windows itself, and picks a number instead of guessing a place. In windows that do not tell what is in them, such as most games, it has to go by the picture, which needs an Ollama model that can see and is less exact.
+
+## Speak your message
+
+Press the microphone beside the message field, speak, and press it again. The first time, the admin installs [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and a speech model under Settings, Audio (583 MB). The sound is turned into text on the computer that runs Titanium and is not saved. The language follows the country the computer is set to, and you can change it on the same page.
+
+## Models bigger than memory
+
+[colibrì](https://github.com/JustVugg/colibri) by Vincenzo Fornaro runs mixture-of-experts models of hundreds of billions of parameters by reading most of the model from the disk while it writes. Expect a few tokens a second at best. A fast NVMe drive helps most.
+
+1. Install Python 3.
+2. Unpack `colibri-v2.4.0-windows-x86_64.zip`, or the file for your system, from [the release](https://github.com/JustVugg/colibri/releases/tag/v2.4.0) into `data/colibri/v2.4.0`. With an NVIDIA card, unpack the `-cuda` file over it.
+3. Restart Titanium. Models that are too big for memory, such as GLM-5.3-Flash, now say that they run from the disk.
+
+Titanium picks colibrì by itself for these models and llama.cpp for all others. With colibrì, Auto means no thinking, Top K, Min P and Repeat penalty have no effect, and the other penalties are refused.
+
+## Models from Ollama
+
+If you already use Ollama, press Load models from Ollama on the Models page. Titanium passes the chat on to Ollama, so nothing is copied, and the context length from Settings applies. The address can be changed under Settings, Connections. Low, Medium and High use the model's own thinking levels if Ollama reports them. For other models, Low and Medium stop the reasoning after 512 and 2048 tokens.
+
+## Use it from other programs
+
+Titanium speaks the OpenAI format at `http://localhost:3000/v1`. Create an API key in Settings.
+
+```
+curl http://localhost:3000/v1/chat/completions \
+  -H "Authorization: Bearer ti-..." \
+  -H "Content-Type: application/json" \
+  -d '{"model": "Qwen/Qwen3-0.6B-GGUF:Q8_0", "messages": [{"role": "user", "content": "Hello"}]}'
+```
+
+`GET /v1/models` lists the names you can use.
+
+## Settings
+
+Under the message field you choose how much the model thinks: Off, Low, Medium, High, or Auto, which leaves it to the model. Models with their own levels get those. For other models, Low stops the reasoning after 512 tokens and Medium after 2048. The controls button beside it sets the system prompt, temperature and similar for that chat.
+
+The rest is under Settings in the menu under your name.
+
+Set these as environment variables.
+
+| Name | Meaning | Default |
+| --- | --- | --- |
+| `PORT` | Port to listen on | `3000` |
+| `TITANIUM_DATA` | Where models, accounts and chats are stored | `data` |
+| `HF_TOKEN` | Hugging Face token, for models that need approval | none |
+| `TAILSCALE` | Path to the `tailscale` program, if it is not found | none |
+| `COLIBRI` | Folder with your own copy of colibrì | `data/colibri/v2.4.0` |
+| `PYTHON` | Python program that starts colibrì | `python` |
+| `WHISPER_CLI` | Path to your own `whisper-cli`, for example on a Mac | none |
+| `LLAMA_SERVER` | Path to your own `llama-server` | none |
+
+One model is in memory at a time.
+
+## Develop
+
+`npm test` runs the tests. They use no network and no real model. The server is `server.js` and `lib/`; the interface is plain HTML, CSS and JavaScript in `public/`, with no build step.
+
+MIT licensed.

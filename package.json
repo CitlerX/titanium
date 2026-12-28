@@ -1,0 +1,12 @@
+{
+  "name": "titanium",
+  "version": "0.1.0",
+  "description": "Run AI models from Hugging Face on your own computer",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  }
+}

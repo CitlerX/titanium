@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Titanium</title>
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <svg width="0" height="0" class="sprite" aria-hidden="true">
+    <defs id="lenses"></defs>
+    <symbol id="i-new" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-models" viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+    <symbol id="i-archived" viewBox="0 0 24 24"><path d="M4 5h16v4H4zM6 9v10h12V9M10 13h4"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+    <symbol id="i-preferences" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+    <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2.5"/><path d="M7 10h.01M11 10h.01M15 10h.01M8 14h8"/></symbol>
+    <symbol id="i-audio" viewBox="0 0 24 24"><path d="M4 10v4h4l5 4V6L8 10zM16.500 9a4 4 0 010 6"/></symbol>
+    <symbol id="i-profile" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.500 20c1-4 4-5.500 7.500-5.500s6.500 1.500 7.500 5.500"/></symbol>
+    <symbol id="i-personalization" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"/><path d="M9 10h.01M15 10h.01M8.500 14c1.800 2.300 5.200 2.300 7 0"/></symbol>
+    <symbol id="i-notifications" viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0112 0v5l1.500 2h-15zM10 20.500h4"/></symbol>
+    <symbol id="i-data" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.500 8-8 9-4.500-1-8-4-8-9V6zM9 12l2 2 4-4"/></symbol>
+    <symbol id="i-usage" viewBox="0 0 24 24"><path d="M4 17l5-6 4 3 7-9M15 5h5v5"/></symbol>
+    <symbol id="i-general" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.600 5.600l2.100 2.100M16.300 16.300l2.100 2.100M18.400 5.600l-2.100 2.100M7.700 16.300l-2.100 2.100"/></symbol>
+    <symbol id="i-authentication" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.500"/><path d="M3 19c.6-3.300 3-5 6-5s5.400 1.700 6 5M15.500 5a3.500 3.500 0 010 6.500M18 14.500c1.700.8 2.700 2.300 3 4.500"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2.500"/><path d="M11 18h2"/></symbol>
+    <symbol id="i-analytics" viewBox="0 0 24 24"><path d="M5 20V10M12 20V4M19 20v-7"/></symbol>
+    <symbol id="i-database" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v12c0 1.700 3 3 7 3s7-1.300 7-3V6M5 12c0 1.700 3 3 7 3s7-1.300 7-3"/></symbol>
+    <symbol id="i-connections" viewBox="0 0 24 24"><path d="M9 4v4M15 4v4M6 8h12v3a6 6 0 01-12 0zM12 17v4"/></symbol>
+    <symbol id="i-computers" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="11" rx="2"/><path d="M9 20h6M12 16v4"/></symbol>
+    <symbol id="i-signout" viewBox="0 0 24 24"><path d="M14 4H6v16h8M10 12h10M17 9l3 3-3 3"/></symbol>
+    <symbol id="i-delete" viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+    <symbol id="i-tools" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4M10 7l5 3.500-2.500.5-1 2.500z"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.500 11.500a6.500 6.500 0 0013 0M12 18v3"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></symbol>
+  </svg>
+  <div class="sheet" aria-hidden="true"></div>
+
+  <main id="auth" hidden>
+    <form class="glass card" id="auth-form">
+      <img src="/icon.svg" alt="" width="52" height="52">
+      <h1 id="auth-title"></h1>
+      <p id="auth-hint"></p>
+      <label id="address-field">Address of your other Titanium <input name="address" type="url" placeholder="https://" autocomplete="off" maxlength="300" required></label>
+      <label id="name-field">Name <input name="name" autocomplete="name" maxlength="80" required></label>
+      <label>Email <input name="email" type="email" autocomplete="username" maxlength="200" required></label>
+      <label>Password <input name="password" type="password" minlength="8" maxlength="1000" required></label>
+      <p class="problem" id="auth-problem" role="alert"></p>
+      <button class="primary" id="auth-submit"></button>
+      <button type="button" class="link" id="auth-switch"></button>
+      <button type="button" class="link" id="auth-join"></button>
+    </form>
+  </main>
+
+  <div id="app" hidden>
+    <nav class="glass" id="side" aria-label="Main">
+      <div class="brand"><img src="/icon.svg" alt="" width="28" height="28">Titanium</div>
+      <label id="switcher" hidden><svg><use href="#i-computers"/></svg><select class="pick" id="computer" aria-label="Computer"></select></label>
+      <div class="side-view" id="side-main">
+        <button class="row" id="new-chat" data-computer><svg><use href="#i-new"/></svg>New chat</button>
+        <button class="row" id="open-models" data-computer><svg><use href="#i-models"/></svg>Models</button>
+        <ul id="chats" aria-label="Chats"></ul>
+        <button class="row" id="profile-button" popovertarget="profile-menu"><svg><use href="#i-profile"/></svg><span id="account-name"></span></button>
+      </div>
+      <div class="side-view" id="side-settings" hidden>
+        <button class="row" id="settings-back"><svg><use href="#i-back"/></svg>Back</button>
+        <input type="search" id="settings-search" aria-label="Search settings" placeholder="Search settings">
+        <div id="settings-menu"></div>
+      </div>
+    </nav>
+    <div class="glass" id="profile-menu" popover aria-label="Account menu">
+      <button class="row" data-open="archived" data-computer><svg><use href="#i-archived"/></svg>Archived chats</button>
+      <button class="row" data-open="phone" data-admin><svg><use href="#i-phone"/></svg>Phone access</button>
+      <button class="row" data-open="users" data-admin><svg><use href="#i-users"/></svg>User management</button>
+      <button class="row" data-open="preferences"><svg><use href="#i-general"/></svg>Settings<kbd>Ctrl + .</kbd></button>
+      <button class="row" id="sign-out"><svg><use href="#i-signout"/></svg>Sign out</button>
+    </div>
+
+    <main id="place" hidden>
+      <div class="scroll"><div class="column">
+        <div class="title-line">
+          <button class="icon menu" aria-label="Show menu" aria-controls="side"><svg><use href="#i-menu"/></svg></button>
+          <h1 id="place-title" aria-live="polite"></h1>
+        </div>
+        <div id="place-body"></div>
+      </div></div>
+    </main>
+
+    <main id="chat" hidden>
+      <div class="scroll" id="scroll"><div class="column" id="messages"></div></div>
+      <header class="glass pill">
+        <button class="icon menu" aria-label="Show menu" aria-controls="side"><svg><use href="#i-menu"/></svg></button>
+        <select class="pick" id="model" aria-label="Model"></select>
+        <button class="small" id="unload" title="Remove the model from memory" hidden>Unload</button>
+      </header>
+      <form class="glass composer" id="composer">
+        <p class="problem" id="offline" role="status" hidden></p>
+        <textarea id="prompt" rows="1" aria-label="Message" placeholder="Write a message"></textarea>
+        <div class="tools">
+          <button type="button" class="icon" id="open-controls" popovertarget="controls" aria-label="Chat controls" title="Chat controls"><svg><use href="#i-settings"/></svg></button>
+          <button type="button" class="small" id="open-places" popovertarget="places" title="Choose computers"><svg><use href="#i-computers"/></svg><span></span></button>
+          <label class="think">Thinking <select class="pick" id="thinking"></select></label>
+          <button type="button" class="icon" id="tools" aria-label="Computer tools" title="Computer tools" aria-pressed="false" hidden><svg><use href="#i-tools"/></svg></button>
+          <button type="button" class="icon" id="mic" aria-label="Speak" title="Speak"><svg><use href="#i-mic"/></svg></button>
+          <button class="primary icon" id="send" aria-label="Send"><svg><use href="#i-send"/></svg></button>
+        </div>
+      </form>
+      <div class="glass" id="places" popover aria-label="Computers"></div>
+      <div class="glass" id="controls" popover aria-label="Chat controls"></div>
+    </main>
+
+    <main id="models" hidden>
+      <div class="scroll"><div class="column">
+        <div class="title-line">
+          <button class="icon menu" aria-label="Show menu" aria-controls="side"><svg><use href="#i-menu"/></svg></button>
+          <h1>Models</h1>
+        </div>
+        <p id="hardware"></p>
+        <section id="engine" class="panel" hidden></section>
+        <section id="local"></section>
+        <section id="ollama" class="panel" hidden>
+          <p>Do you have models in Ollama? Use them here without copying or downloading.</p>
+          <button id="load-ollama">Load models from Ollama</button>
+        </section>
+        <h2>Get more from Hugging Face</h2>
+        <form id="search" role="search">
+          <input type="search" name="q" aria-label="Search Hugging Face" placeholder="Search Hugging Face, for example qwen or gemma">
+          <button class="primary">Search</button>
+        </form>
+        <p id="search-note" role="status"></p>
+        <ul id="results" class="panel"></ul>
+      </div></div>
+    </main>
+
+    <main id="settings" hidden>
+      <div class="scroll"><div class="column">
+        <div class="title-line">
+          <button class="icon menu" aria-label="Show menu" aria-controls="side"><svg><use href="#i-menu"/></svg></button>
+          <h1 id="settings-title"></h1>
+        </div>
+        <div id="settings-body"></div>
+      </div></div>
+    </main>
+  </div>
+
+  <div id="toast" class="glass" role="alert" popover="manual"></div>
+</body>
+</html>
