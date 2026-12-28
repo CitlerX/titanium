@@ -6,11 +6,13 @@ Run AI models on your own computer. Find a model on Hugging Face, download it, a
 
 You need [Node.js](https://nodejs.org) 24 or newer. There is nothing else to install.
 
-Download Titanium from https://github.com/CitlerX/titanium with Code, Download ZIP, and unpack it. Open a terminal in that folder and run:
+Download Titanium from https://github.com/CitlerX/titanium with Code, Download ZIP, and unpack it. Open a terminal in the folder that holds `server.js` and run:
 
 ```
-npm start
+node server.js
 ```
+
+On Windows, open that folder in File Explorer, type `powershell` in the address bar and press Enter to get the terminal. Titanium runs until you close that window.
 
 Open http://localhost:3000 and create the first account, which becomes the admin. On the Models page, install the engine ([llama.cpp](https://github.com/ggml-org/llama.cpp), about 30 MB), then download a model.
 
