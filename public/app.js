@@ -148,6 +148,7 @@ async function enter(id, stay = false) {
   if (id) localStorage.computer = id;
   state = undefined;
   chatId = null;
+  if (!id) usePictures([]);
   searchRun++;
   document.body.dataset.heat = 'cold';
   for (const name of ['chats', 'messages', 'model', 'local', 'results', 'engine', 'search-note']) $(name).replaceChildren();
@@ -520,9 +521,36 @@ async function openChat(id) {
   if ([...$('model').options].some((o) => o.value === chat.model)) $('model').value = chat.model;
   useParams(chat.params);
   $('messages').replaceChildren();
-  for (const m of chat.messages) addMessage(m.role).show(m.content, m.reasoning);
+  for (const m of chat.messages) addMessage(m.role).show(m.content, m.reasoning, m.images);
   $('scroll').scrollTop = $('scroll').scrollHeight;
   await markChat();
+}
+
+let pictures = []; // JPEG as base64, sent with the next message
+const picture = (data, alt) => el('img', { src: `data:image/jpeg;base64,${data}`, alt });
+function usePictures(list) {
+  pictures = list;
+  $('pictures').hidden = !list.length;
+  $('pictures').replaceChildren(...list.map((data, i) => {
+    const remove = el('button', { type: 'button', title: 'Remove' }, picture(data, `Remove picture ${i + 1}`));
+    remove.onclick = () => usePictures(pictures.filter((_, n) => n !== i));
+    return remove;
+  }));
+}
+// Made smaller here, so a photo from a phone does not fill the model's context or the database.
+async function addPictures(files) {
+  for (const file of files) {
+    if (pictures.length >= 4) throw new Error('A message can have at most 4 pictures.');
+    const image = await createImageBitmap(file).catch(() => { throw new Error(`${file.name} is not a picture this browser can open.`); });
+    const scale = Math.min(1, 1536 / Math.max(image.width, image.height));
+    const canvas = el('canvas', { width: Math.max(1, Math.round(image.width * scale)), height: Math.max(1, Math.round(image.height * scale)) });
+    const pen = canvas.getContext('2d');
+    pen.fillStyle = '#fff'; // JPEG has no transparency
+    pen.fillRect(0, 0, canvas.width, canvas.height);
+    pen.drawImage(image, 0, 0, canvas.width, canvas.height);
+    usePictures([...pictures, canvas.toDataURL('image/jpeg', .85).split(',')[1]].slice(0, 4));
+  }
+  $('prompt').focus();
 }
 
 function addMessage(role) {
@@ -544,10 +572,10 @@ function addMessage(role) {
   return {
     node,
     body,
-    show(text, reasoning = '') {
+    show(text, reasoning = '', images = []) {
       thinking.hidden = !reasoning.trim();
       if (reasoning) thoughts.replaceChildren(markdown(reasoning));
-      if (role === 'user') body.textContent = text;
+      if (role === 'user') body.replaceChildren(...images.map((i) => picture(i, 'Picture you sent')), text);
       else {
         source = text;
         tools.hidden = !text;
@@ -603,16 +631,18 @@ async function sendMessage() {
   if (answering) return answering.abort();
   const content = $('prompt').value.trim();
   const model = $('model').value;
-  if (!content) return;
+  const images = pictures;
+  if (!content && !images.length) return;
   if (!model) { openModels(); throw new Error('Download a model first.'); }
 
   const abort = new AbortController();
   const wasNew = !chatId;
   const mine = addMessage('user');
-  mine.show(content);
+  mine.show(content, '', images);
   const reply = addMessage('assistant');
   reply.body.replaceChildren(el('p', { className: 'quiet waiting' }, state.loaded === model ? 'Thinking…' : model.startsWith('ollama/') ? 'Waiting for Ollama…' : 'Loading the model into memory…'));
   $('prompt').value = '';
+  usePictures([]);
   $('scroll').scrollTop = $('scroll').scrollHeight;
   setAnswering(abort);
 
@@ -634,7 +664,7 @@ async function sendMessage() {
   try {
     const res = await fetch(at('/api/chat'), {
       method: 'POST', signal: abort.signal, headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ chatId, model, content, params: { ...params, tools: state.user.tools && params.tools, chrome: !!target } }),
+      body: JSON.stringify({ chatId, model, content, images, params: { ...params, tools: state.user.tools && params.tools, chrome: !!target } }),
     });
     if (!res.ok) throw new Error((await res.json()).error.message);
     started = true;
@@ -664,6 +694,7 @@ async function sendMessage() {
       reply.node.remove();
       if (!$('messages').childElementCount) $('messages').append(hello());
       if (!$('prompt').value) $('prompt').value = content;
+      if (!pictures.length) usePictures(images);
     }
     if (!abort.signal.aborted) throw e instanceof TypeError ? new Error('The connection was lost. Check that Titanium is still running.') : e;
   } finally {
@@ -789,6 +820,23 @@ $('thinking').replaceChildren(...thinkingOptions());
 $('thinking').onchange = () => { params.thinking = $('thinking').value; };
 $('composer').onsubmit = attempt(sendMessage);
 $('mic').onclick = attempt(dictate);
+$('add-picture').onclick = () => $('picture-files').click();
+$('picture-files').onchange = attempt(async ({ target }) => {
+  const files = [...target.files];
+  target.value = ''; // so the same picture can be chosen again
+  await addPictures(files);
+});
+const imagesIn = (data) => [...data.files].filter((f) => f.type.startsWith('image/'));
+// attempt() also stops what the browser would do itself: paste a file name, or leave the page and open the file.
+$('prompt').onpaste = (e) => {
+  const files = imagesIn(e.clipboardData);
+  if (files.length && !e.clipboardData.types.includes('text/plain')) attempt(() => addPictures(files))(e);
+};
+$('chat').ondragover = (e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); };
+$('chat').ondrop = (e) => {
+  const files = imagesIn(e.dataTransfer);
+  if (e.dataTransfer.types.includes('Files')) attempt(() => addPictures(files))(e);
+};
 $('tools').onclick = () => {
   params.tools = !params.tools;
   $('tools').setAttribute('aria-pressed', params.tools);

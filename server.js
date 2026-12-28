@@ -13,7 +13,7 @@ import { engine } from './lib/engine.js';
 import { UserError } from './lib/errors.js';
 import { checkLink, linkOf, linkStatus, linkTo, linkedUser, startLink, unlink, viaLink } from './lib/link.js';
 import { addModel, isOllama, listModels, modelFile, pauseModel, removeModel, resumeModel, search, streams, variantsOf } from './lib/models.js';
-import { askOllama, importOllama, proxyOllama } from './lib/ollama.js';
+import { askOllama, canSee, importOllama, proxyOllama } from './lib/ollama.js';
 import { cleanParams, thinkingOptions } from './lib/params.js';
 import { phoneOff, phoneOn, phoneStatus } from './lib/phone.js';
 import { MAX_BYTES, localLanguage, speech } from './lib/speech.js';
@@ -109,13 +109,22 @@ const ownChat = (id, user) => {
   return chat;
 };
 
+const conversation = (id) => all('SELECT role, content, reasoning, images FROM messages WHERE chat_id = ? ORDER BY id', id).map((m) => ({ ...m, images: JSON.parse(m.images) }));
+
 async function chat(req, res, user) {
-  const { chatId, model, content, params: sent } = await readJson(req);
+  const { chatId, model, content, images = [], params: sent } = await readJson(req, 12 << 20);
   const params = cleanParams(sent);
-  if (typeof content !== 'string' || !content.trim()) throw new UserError(400, 'Write a message first.');
+  // The page sends JPEG that it has already made smaller.
+  if (!Array.isArray(images) || images.length > 4 || !images.every((i) => typeof i === 'string' && /^\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(i))) throw new UserError(400, 'Add at most 4 JPEG pictures.');
+  if (typeof content !== 'string' || (!content.trim() && !images.length)) throw new UserError(400, 'Write a message first.');
+  if (content.length > 1 << 20) throw new UserError(413, 'That message is too long.');
   if (typeof model !== 'string') throw new UserError(400, 'Choose a model first.');
   let id = chatId && ownChat(chatId, user).id;
-  const history = id ? all('SELECT role, content FROM messages WHERE chat_id = ? ORDER BY id', id) : [];
+  const earlier = id ? conversation(id) : [];
+  // shortcut: only Ollama models get pictures; give llama-server its --mmproj file when people want it for models from Hugging Face.
+  const sees = (images.length || earlier.some((m) => m.images.length)) && isOllama(model) && await canSee(model);
+  if (images.length && !sees) throw new UserError(400, 'This model cannot see pictures. Choose an Ollama model that can, or remove the picture.');
+  const history = [...earlier, { role: 'user', content, images }].map((m) => ({ role: m.role, content: m.content, ...(sees && m.images.length && { images: m.images }) }));
   const signal = abortOnClose(res);
   const { system: own, tools: wanted, chrome, ...options } = params;
   // Tools reach the whole computer, so they are for admins, and never over the public address or a shared link.
@@ -124,7 +133,7 @@ async function chat(req, res, user) {
   let tools = (wanted || chrome) && await gather();
   const system = [own, wanted && HINT, wanted && remembered(user.id), chrome && CHROME_HINT].filter(Boolean).join('\n\n');
   const { thinking, ...sampling } = options;
-  const messages = [...(system ? [{ role: 'system', content: system }] : []), ...history, { role: 'user', content }];
+  const messages = [...(system ? [{ role: 'system', content: system }] : []), ...history];
   const request = () => (isOllama(model)
     ? askOllama(model, messages, { ...options, ...(tools && { tools: describe(tools) }) }, signal)
     : ask('/v1/chat/completions', model,
@@ -141,9 +150,9 @@ async function chat(req, res, user) {
     if (id) run('UPDATE chats SET updated = ?, model = ?, params = ? WHERE id = ?', Date.now(), model, JSON.stringify(params), id);
     else {
       id = Number(run('INSERT INTO chats (user_id, title, model, updated, params) VALUES (?, ?, ?, ?, ?)',
-        user.id, content.trim().replace(/\s+/g, ' ').slice(0, 80), model, Date.now(), JSON.stringify(params)).lastInsertRowid);
+        user.id, content.trim().replace(/\s+/g, ' ').slice(0, 80) || 'Picture', model, Date.now(), JSON.stringify(params)).lastInsertRowid);
     }
-    run(`INSERT INTO messages (chat_id, role, content) VALUES (?, 'user', ?)`, id, content);
+    run(`INSERT INTO messages (chat_id, role, content, images) VALUES (?, 'user', ?, ?)`, id, content, JSON.stringify(images));
     res.writeHead(200, { 'content-type': 'application/x-ndjson', 'x-chat-id': id });
     res.flushHeaders();
     let text = '';
@@ -338,7 +347,7 @@ const signedIn = {
   },
   'GET /api/chat': (req, res, user, query) => {
     const { id, title, model, params } = ownChat(query.get('id'), user);
-    send(res, 200, { id, title, model, params: JSON.parse(params), messages: all('SELECT role, content, reasoning FROM messages WHERE chat_id = ? ORDER BY id', id) });
+    send(res, 200, { id, title, model, params: JSON.parse(params), messages: conversation(id) });
   },
   'DELETE /api/chat': (req, res, user, query) => {
     run('DELETE FROM chats WHERE id = ?', ownChat(query.get('id'), user).id);
@@ -350,7 +359,7 @@ const signedIn = {
   'GET /api/export': (req, res, user) => download(res, 'titanium-chats.json', 'application/json', JSON.stringify(
     all('SELECT id, title, model, updated, archived FROM chats WHERE user_id = ? ORDER BY id', user.id).map(({ id, updated, archived, ...chat }) => ({
       ...chat, archived: !!archived, updated: new Date(updated).toISOString(),
-      messages: all('SELECT role, content, reasoning FROM messages WHERE chat_id = ? ORDER BY id', id),
+      messages: conversation(id),
     })), null, 2)),
   'GET /api/usage': (req, res, user) => send(res, 200, usage('AND users.id = ?', user.id)),
   'GET /api/analytics': (req, res, user) => { needsAdmin(user); send(res, 200, usage('')); },

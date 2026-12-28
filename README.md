@@ -65,6 +65,10 @@ The screen button next to the microphone lets the model work with files, web pag
 - Deleted files go to the recycle bin. The previous version of a changed file is kept in `data/undo`, and new tools are in `data/tools`.
 - The screen, mouse and keyboard tools need Windows. The model gets the buttons, fields and text of the window in front from Windows itself, and picks a number instead of guessing a place. In windows that do not tell what is in them, such as most games, it has to go by the picture, which needs an Ollama model that can see and is less exact.
 
+## Send pictures
+
+Press the picture button beside the message field, paste a picture, or drag it into the chat. Up to 4 fit in a message. They are made smaller in the browser and saved with the chat. Only Ollama models with vision can see them for now.
+
 ## Speak your message
 
 Press the microphone beside the message field, speak, and press it again. The first time, the admin installs [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and a speech model under Settings, Audio (583 MB). The sound is turned into text on the computer that runs Titanium and is not saved. The language follows the country the computer is set to, and you can change it on the same page.

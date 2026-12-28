@@ -628,3 +628,39 @@ test('a tool call survives the cap on reasoning', async () => {
     ollama.closeAllConnections();
   }
 });
+
+test('pictures reach a model that can see, stay in the chat, and are refused by the others', async () => {
+  const seen = [];
+  const ollama = createServer(async (req, res) => {
+    let body = '';
+    for await (const c of req) body += c;
+    body = body && JSON.parse(body);
+    if (req.url === '/api/tags') return res.end(JSON.stringify({ models: [{ name: 'eyes', size: 1e9 }, { name: 'blind', size: 1e9 }] }));
+    if (req.url === '/api/show') return res.end(JSON.stringify({ capabilities: body.model === 'eyes' ? ['completion', 'vision'] : ['completion'] }));
+    seen.push(body.messages);
+    res.end('{"message":{"content":"A cat"}}\n{"done":true,"eval_count":2}\n');
+  }).listen(0, '127.0.0.1');
+  await once(ollama, 'listening');
+  try {
+    await call(admin, 'POST', '/api/settings', { ollamaUrl: `http://127.0.0.1:${ollama.address().port}` });
+    await call(admin, 'POST', '/api/ollama');
+    const cookie = admin;
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]).toString('base64');
+    const ask = (body) => call(cookie, 'POST', '/api/chat', { model: 'ollama/eyes', content: '', ...body });
+    for (const images of [['<svg>'], [`${jpeg}"`], 'x', Array(5).fill(jpeg), [Buffer.from('GIF89a').toString('base64')]]) assert.equal((await ask({ images })).status, 400);
+    assert.equal((await ask({ images: [jpeg], model: 'ollama/blind' })).status, 400);
+    assert.equal(seen.length, 0);
+
+    const first = await ask({ images: [jpeg] });
+    const chatId = Number(first.headers.get('x-chat-id'));
+    await first.text();
+    await (await ask({ chatId, content: 'Sure?' })).text();
+    await (await ask({ chatId, content: 'And you?', model: 'ollama/blind' })).text();
+    assert.deepEqual(seen.map((messages) => messages.map((m) => m.images)), [[[jpeg]], [[jpeg], undefined, undefined], Array(5).fill(undefined)]);
+    const chat = await (await call(cookie, 'GET', `/api/chat?id=${chatId}`)).json();
+    assert.deepEqual([chat.title, chat.messages[0].images, chat.messages[1].images], ['Picture', [jpeg], []]);
+  } finally {
+    ollama.close();
+    ollama.closeAllConnections();
+  }
+});

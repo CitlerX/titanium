@@ -86,7 +86,7 @@ code { font-family: 'Cascadia Code', ui-monospace, Consolas, monospace; font-siz
 
 /* Sign in */
 #auth { height: 100dvh; display: grid; place-items: center; padding: 1rem; overflow: auto; }
-.card { background: light-dark(rgb(255 255 255 / .4), rgb(20 23 28 / .62)); width: min(430px, 100%); padding: 2.2rem; border-radius: 36px; display: grid; gap: 1rem; }
+.card { background: light-dark(rgb(255 255 255 / .4), rgb(20 23 28 / .62)); width: min(430px, 100%); padding: 2.2rem; border-radius: 36px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
 .card label { display: grid; gap: .3rem; font-weight: 600; font-size: .925rem; }
 .card label input { font-weight: 400; font-size: 1rem; }
 #auth-hint:empty, #auth-problem:empty, #key-line:empty { display: none; }
@@ -131,8 +131,8 @@ code { font-family: 'Cascadia Code', ui-monospace, Consolas, monospace; font-siz
 .composer { background: light-dark(rgb(255 255 255 / .55), rgb(20 23 28 / .58)); position: absolute; bottom: 20px; left: 50%; translate: -50%; width: min(780px, calc(100% - 28px)); padding: 10px; border-radius: 32px; }
 .tools { display: flex; align-items: center; gap: .4rem; }
 .tools #mic { margin-left: auto; background: none; }
-.tools #tools { background: none; }
-.tools #tools:hover { background: var(--fill); }
+.tools :is(#tools, #add-picture) { background: none; }
+.tools :is(#tools, #add-picture):hover { background: var(--fill); }
 .tools #tools[aria-pressed=true] { background: var(--action); color: light-dark(#fff, #14171c); }
 .ask { scroll-margin-bottom: 11.5rem; padding: 1rem 1.2rem; margin: .8rem 0; display: grid; gap: .7rem; }
 .ask pre { max-height: 40dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding-right: 1rem; }
@@ -162,6 +162,12 @@ code { font-family: 'Cascadia Code', ui-monospace, Consolas, monospace; font-siz
 #controls { position-anchor: --controls; }
 #controls, #places { inset: auto; position-area: top span-right; margin: 0 0 14px; border: 0; color: inherit; width: min(440px, calc(100vw - 28px)); max-height: min(560px, 62dvh); overflow: auto; padding: 1.2rem 1.4rem; scrollbar-width: thin; }
 #prompt { display: block; width: 100%; field-sizing: content; max-height: 38dvh; resize: none; border: 0; background: none; padding: .55rem .9rem; outline: 0; scrollbar-width: thin; }
+#pictures { display: flex; gap: 8px; padding: 4px 6px 6px; }
+#pictures[hidden] { display: none; }
+#pictures button { position: relative; padding: 0; border: 0; border-radius: 14px; background: none; cursor: pointer; }
+#pictures img { display: block; width: 64px; height: 64px; object-fit: cover; border-radius: 14px; }
+#pictures button::after { content: '×'; position: absolute; top: -6px; right: -6px; width: 22px; line-height: 22px; border-radius: 50%; background: #14171c; color: #fff; }
+article.user img { display: block; max-width: 100%; max-height: 300px; margin: .3rem 0 .5rem; border-radius: 14px; }
 .composer:focus-within { outline: 2px solid var(--action); }
 #offline { padding: .3rem .9rem 0; }
 #place-title, #offline { min-width: 0; overflow-wrap: anywhere; }
@@ -279,7 +285,8 @@ kbd { font: inherit; font-size: .85rem; color: var(--quiet); padding: .1rem .6re
   .variants li { grid-template-columns: 1fr auto; padding: .5rem 0; gap: .2rem .8rem; }
   .card { padding: 1.6rem; }
   .tools { gap: .1rem; }
-  .think { min-width: 0; }
+  .think { min-width: 0; font-size: 0; } /* the word stays for screen readers */
+  .think .pick { font-size: .925rem; }
   #open-places { flex: none; width: 40px; min-height: 40px; padding: 0; justify-content: center; }
   #open-places span { display: none; }
 }
