@@ -103,7 +103,7 @@ test('a held key or button is let go when the step is stopped or fails', async (
   }
 });
 
-test('terminals stay closed, and dragging files is asked about', async () => {
+test('terminals stay closed, and dragging files is asked about', { skip: process.platform !== 'win32' && 'Only on Windows' }, async () => {
   const terminal = fake('WindowsTerminal').screen;
   const { signal } = new AbortController();
   await terminal.look({}, signal);
@@ -133,7 +133,7 @@ test('the screen script is valid and its program compiles', { skip: process.plat
 const step = (name, args) => useChrome({ name: `chrome_${name}`, args });
 const number = (seen, label) => Number(Object.entries(seen.labels).find(([, l]) => l.includes(label))[0]);
 
-test('a script that moves the mouse is not run and not asked about, but points to the tool', async () => {
+test('a script that moves the mouse is not run and not asked about, but points to the tool', { skip: process.platform !== 'win32' && 'Only on Windows' }, async () => {
   const { loadTools, useTool } = await import('../lib/tools.js');
   const tools = await loadTools(true);
   assert.ok(tools.move_mouse.free === true && !tools.move_mouse.extra);

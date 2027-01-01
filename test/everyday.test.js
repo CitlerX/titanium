@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -21,6 +21,7 @@ const { parseHits, webSearch } = await import('../lib/websearch.js');
 if (!server.listening) await once(server, 'listening');
 const base = `http://localhost:${server.address().port}`;
 const windows = process.platform === 'win32';
+const mac = process.platform === 'darwin';
 
 after(() => {
   server.close();
@@ -126,13 +127,13 @@ test('JavaScript runs without a question, but cannot write, use the network or r
   }
 });
 
-test('a command runs on in the background, only for the person who started it, and stops with its children', { skip: !windows, timeout: 60_000 }, async () => {
+test('a command runs on in the background, only for the person who started it, and stops with its children', { skip: !windows && !mac, timeout: 60_000 }, async () => {
   const script = join(folder, 'work.mjs');
   writeFileSync(script, "console.error('starting'); console.log('pid', process.pid); setTimeout(() => console.log('Ready æ'), 1500); setInterval(() => {}, 1000);");
   asked = 0;
   assert.match(await use('start_command', { command: 'Remove-Item x' }, { choice: 'no' }), /refused/);
   assert.equal(asked, 1);
-  const first = await use('start_command', { command: `& '${process.execPath}' '${script}'` });
+  const first = await use('start_command', { command: `${windows ? '& ' : ''}'${process.execPath}' '${script}'` });
   assert.equal(asked, 2);
   const number = Number(/^Command (\d+) still running/.exec(first)[1]);
   const rest = await use('read_command', { number, words: 'ready æ', seconds: 20 });
@@ -147,23 +148,66 @@ test('a command runs on in the background, only for the person who started it, a
   assert.match(await use('stop_command', { number }), /is stopped/);
   assert.ok(await gone(pid));
 
-  const done = await use('start_command', { command: "Write-Output 'hello'" });
+  const done = await use('start_command', { command: "echo 'hello'" });
   const it = Number(/^Command (\d+)/.exec(done)[1]);
-  assert.match(done + await use('read_command', { number: it, words: 'never', seconds: 20 }), /hello[\s\S]*ended with code 0\. The words did not appear/);
-  const many = await Promise.all(Array.from({ length: 5 }, () => use('start_command', { command: 'Start-Sleep 60' })));
-  assert.match(await use('start_command', { command: 'Start-Sleep 60' }), /5 commands are running already/);
+  const all = done + await use('read_command', { number: it, words: 'never', seconds: 20 });
+  assert.match(all, /hello/); // in the first part, or in the second on a busy computer
+  assert.match(all, /ended with code 0\. The words did not appear/);
+  const many = await Promise.all(Array.from({ length: 5 }, () => use('start_command', { command: 'sleep 60' })));
+  assert.match(await use('start_command', { command: 'sleep 60' }), /5 commands are running already/);
   await Promise.all(many.map((m) => use('stop_command', { number: Number(/^Command (\d+)/.exec(m)[1]) })));
 });
 
-test('background commands stop when Titanium stops', { skip: !windows, timeout: 60_000 }, async () => {
+test('background commands stop when Titanium stops', { skip: !windows && !mac, timeout: 60_000 }, async () => {
   const own = mkdtempSync(join(tmpdir(), 'titanium-exit-'));
   const code = `const { loadTools } = await import(${JSON.stringify(new URL('../lib/tools.js', import.meta.url).href)});
     const tools = await loadTools(true); const signal = new AbortController().signal;
-    const first = await tools.start_command.run({ command: "& '" + process.execPath + "' '" + process.env.SCRIPT + "'" }, signal, { userId: 1 });
+    const first = await tools.start_command.run({ command: "${windows ? '& ' : ''}'" + process.execPath + "' '" + process.env.SCRIPT + "'" }, signal, { userId: 1 });
     console.log(first, await tools.read_command.run({ number: 1, words: 'ready', seconds: 20 }, signal, { userId: 1 })); process.exit();`;
   const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', code], { env: { ...process.env, TITANIUM_DATA: own, SCRIPT: join(folder, 'work.mjs') }, windowsHide: true });
   assert.ok(await gone(Number(/pid (\d+)/.exec(stdout)[1])));
   rmSync(own, { recursive: true, force: true });
+});
+
+test('on a Mac every command asks, and what it started stops with it', { skip: !mac, timeout: 60_000 }, async () => {
+  asked = 0;
+  assert.equal(await use('run_command', { command: 'echo "$((20 + 3)) æ"; echo wrong >&2; exit 4' }), '23 æ\nwrong\n\n(It ended with code 4.)');
+  assert.equal(await use('run_command', { command: 'true' }), 'Done.');
+  assert.match(await use('run_command', { command: 'ls' }, { choice: 'no' }), /refused/);
+  assert.equal(asked, 3);
+  const pidFile = join(folder, 'left.pid');
+  const stop = new AbortController();
+  const running = tools.run_command.run({ command: `sleep 300 & echo $! > '${pidFile}'` }, stop.signal); // the shell ends, the sleep does not
+  for (let i = 0; i < 50 && !existsSync(pidFile); i++) await sleep(100);
+  await sleep(300);
+  const pid = Number(readFileSync(pidFile, 'utf8'));
+  assert.ok(alive(pid));
+  stop.abort();
+  await assert.rejects(running, /abort/i);
+  assert.ok(await gone(pid));
+});
+
+test('on a Mac files go to the Trash, and a change to what can run later is asked about', { skip: !mac }, async () => {
+  const name = `titanium "test" ${process.pid}.txt`;
+  const trash = join(homedir(), '.Trash');
+  try {
+    for (const words of ['first', 'second']) {
+      writeFileSync(join(folder, name), words);
+      assert.equal(await use('delete_file', { path: join(folder, name) }), 'Moved to the Trash.');
+      assert.ok(!existsSync(join(folder, name)));
+    }
+    assert.equal(readdirSync(trash).filter((f) => f.startsWith(name.slice(0, -4))).length, 2); // the second did not replace the first
+  } finally {
+    for (const f of readdirSync(trash)) if (f.startsWith(name.slice(0, -4))) rmSync(join(trash, f));
+  }
+  assert.match(await use('delete_file', { path: join(folder, 'not there.txt') }), /It failed/);
+  asked = 0;
+  for (const [file, mode] of [['.zshrc', 0o644], ['work.sh', 0o644], ['program', 0o755], ['plain.txt', 0o644]]) {
+    writeFileSync(join(folder, file), 'old', { mode });
+    await use('edit_file', { path: join(folder, file), old: 'old', new: 'new' }, { choice: 'no' });
+  }
+  assert.equal(asked, 3);
+  assert.equal(readFileSync(join(folder, 'plain.txt'), 'utf8'), 'new');
 });
 
 test('earlier chats are found and read, but only a person\'s own', async () => {

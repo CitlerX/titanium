@@ -965,7 +965,11 @@ test('the code map stays inside one project', async () => {
 });
 
 test('the hardware panel is for the admin and reads what the card says', async () => {
-  const { readCards } = await import('../lib/hardware.js');
+  const { readCards, readFree, readMac } = await import('../lib/hardware.js');
+  const [chip] = readMac('+-o AGXAcceleratorG14S  <class AGXAcceleratorG14S>\n    {\n      "model" = "Apple M2 Pro"\n      "PerformanceStatistics" = {"Tiler Utilization %"=9,"Device Utilization %"=12}\n    }');
+  assert.deepEqual([chip.name, chip.busy, chip.total], ['Apple M2 Pro', 12, 0]);
+  assert.deepEqual(readMac(''), []);
+  assert.equal(readFree('Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:            100.\nPages active:          900.\nPages inactive:         20.\nPages speculative:       3.\n'), 123 * 16384);
   assert.deepEqual(readCards('RTX 5060 Ti, 71, 1024, 16311, 65, 120.5\r\nOld card, [N/A], 1, 2, 40, [N/A]\r\n').map((c) => [c.name, c.busy, c.used, c.heat, c.power]),
     [['RTX 5060 Ti', 71, 2 ** 30, 65, 120.5], ['Old card', null, 2 ** 20, 40, null]]);
   const now = await (await call(admin, 'GET', '/api/hardware')).json();

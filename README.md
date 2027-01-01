@@ -61,6 +61,23 @@ node server.js
 
 To update, open the `titanium` folder in a terminal, then run `git pull` and `node server.js`.
 
+#### As a program on a Mac
+
+Run this once in the `titanium` folder. It makes `Titanium.app` there, which you can drag to the Dock:
+
+```
+bash mac/build.sh
+```
+
+The app starts the server and opens Titanium in your browser. Click it in the Dock to open the page again. Quit stops the server it started. Run the line again if you move the folder. The app works only on the Mac where it was made.
+
+What is different on a Mac:
+
+- Models run on the graphics of Apple silicon. For a Mac with an Intel processor, build llama.cpp and set `LLAMA_SERVER`.
+- Speech to text needs Whisper from [Homebrew](https://brew.sh). Run `brew install whisper-cpp`, then install it under Settings, Audio, which downloads the model.
+- The model runs commands in zsh, and you are asked before every one of them. Deleted files go to the Trash. macOS may also ask whether Titanium may open folders such as Documents.
+- The tools for the screen, mouse and keyboard need Windows.
+
 ### First use
 
 Open http://localhost:3000 and create the first account, which becomes the admin. On the Models page, install the engine ([llama.cpp](https://github.com/ggml-org/llama.cpp), about 30 MB), then download a model.
@@ -114,16 +131,16 @@ A model that can use tools may ask you something before it answers, when your me
 
 ## Let the model use your computer
 
-The screen button next to the microphone lets the model work with files, web pages, programs, the mouse and the keyboard, and make new tools for itself. It asks before it makes, moves or deletes files, before each use of a tool it made itself for changing files, and before commands that are not known to leave files alone. It also asks before it changes Titanium's own program or a script. Everything else happens without asking, also changes inside other text files, clicks and typing. It asks before it drags something in a file window, because that moves files. A click or typed text can delete files in another program, and Titanium cannot tell. Read a command or a new tool before you allow it: it runs with all your rights.
+The screen button next to the microphone lets the model work with files, web pages, programs, the mouse and the keyboard, and make new tools for itself. It asks before it makes, moves or deletes files, before each use of a tool it made itself for changing files, and before commands that are not known to leave files alone. It also asks before it changes Titanium's own program or a script, and on a Mac any hidden file or program. Everything else happens without asking, also changes inside other text files, clicks and typing. It asks before it drags something in a file window, because that moves files. A click or typed text can delete files in another program, and Titanium cannot tell. Read a command or a new tool before you allow it: it runs with all your rights.
 
 - Plugins in the menu shows everything a model can do, whether it asks first, and a switch for each part. A switch applies to the whole computer: to every chat, helper and scheduled task.
 - Only the admin can use this, on the computer itself or over your own Tailscale network. It is off on the public address and through a shared link.
-- It can find and search files, read, change, move and delete them, look at pictures and the screen, use the mouse, keyboard and clipboard, run PowerShell, show a plan, find things in your own earlier chats, and remember facts for later chats. You can remove those facts under Settings, Personalization. If a tool is missing, it can write one.
+- It can find and search files, read, change, move and delete them, look at pictures and the screen, use the mouse, keyboard and clipboard, run PowerShell or Terminal commands, show a plan, find things in your own earlier chats, and remember facts for later chats. You can remove those facts under Settings, Personalization. If a tool is missing, it can write one.
 - It can show a page it made in the chat, such as a chart, a drawing, a small app or a game, and pictures, sound, videos and text files from this computer. A page is shut in: it cannot reach Titanium, your files, your network or the internet. A page you save to a file is an ordinary web page: it loads nothing from other addresses, but its links work. A page stays with its chat. A file has to be shown again after Titanium has been restarted.
 - It cannot open Titanium's own data, folders on other computers, or web pages on your home network, and it cannot type in a terminal window.
 - It can search the web without Chrome, but the search engine often wants proof that a person is searching. Choose a computer for Chrome too, and it can search there.
 - It reads Word, Excel, PowerPoint, PDF and notebook files, and makes the first four, without Office installed. It cannot read scanned or protected PDFs. A PDF it makes has only the letters of Western Europe, and formulas in a new Excel file get their results when you open it in Excel.
-- Deleted files go to the recycle bin. The previous version of a changed file is kept in `data/undo` for 30 days, and the model can put it back. New tools are in `data/tools`.
+- Deleted files go to the recycle bin, or the Trash on a Mac. The previous version of a changed file is kept in `data/undo` for 30 days, and the model can put it back. New tools are in `data/tools`.
 - It can start commands that go on in the background, up to 5 at a time. They stop when Titanium stops, or when you ask the model to stop them. Pressing Stop does not stop them.
 - The screen, mouse and keyboard tools need Windows. The model gets the buttons, fields and text of the window in front from Windows itself, and picks a number instead of guessing a place. In windows that do not tell what is in them, such as most games, it has to go by the picture, which needs an Ollama model that can see and is less exact.
 
@@ -268,13 +285,13 @@ Set these as environment variables.
 | `TAILSCALE` | Path to the `tailscale` program, if it is not found | none |
 | `COLIBRI` | Folder with your own copy of colibrì | `data/colibri/v2.4.0` |
 | `PYTHON` | Python program that starts colibrì | `python` |
-| `WHISPER_CLI` | Path to your own `whisper-cli`, for example on a Mac | none |
+| `WHISPER_CLI` | Path to your own `whisper-cli` | none |
 | `LLAMA_SERVER` | Path to your own `llama-server` | none |
 
 One model is in memory at a time.
 
 ## Develop
 
-`npm test` runs the tests. They use no network and no real model. The server is `main.js` and `lib/`, started by `server.js`; the interface is plain HTML, CSS and JavaScript in `public/`, with no build step.
+`npm test` runs the tests. They use no network and no real model. On GitHub they also run on a Mac. The server is `main.js` and `lib/`, started by `server.js`; the interface is plain HTML, CSS and JavaScript in `public/`, with no build step.
 
 MIT licensed.

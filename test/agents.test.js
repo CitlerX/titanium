@@ -116,7 +116,7 @@ const messagesOf = (chat) => db.prepare('SELECT role, content FROM messages WHER
 test('extra tools are only names until they are opened, and work when called by name', async () => {
   const tools = await loadTools(true);
   const shown = describe(tools).map((t) => t.function.name);
-  for (const name of ['read_file', 'write_file', 'run_command', 'look_at_screen', 'click', 'ask_user', 'show_plan', 'find_tools', 'use_helper']) assert.ok(shown.includes(name), name);
+  for (const name of ['read_file', 'write_file', 'run_command', ...(process.platform === 'win32' ? ['look_at_screen', 'click'] : []), 'ask_user', 'show_plan', 'find_tools', 'use_helper']) assert.ok(shown.includes(name), name);
   for (const name of ['make_tool', 'forget', 'schedule_task']) assert.ok(!shown.includes(name) && moreTools(tools).includes(name), name);
   assert.equal(findTools(tools, 'schedule a job for later')[0][0], 'schedule_task');
   assert.equal(findTools(tools, 'make_tool')[0][0], 'make_tool');

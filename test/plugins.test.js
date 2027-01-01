@@ -34,7 +34,7 @@ saveSetting('signups', 1);
 run(`INSERT INTO models VALUES ('ollama/m', 'ollama', '[]', 1, 'ready', NULL)`);
 
 const { server } = await import('../server.js');
-const { PLUGINS, isOn } = await import('../lib/plugins.js');
+const { PLUGINS, UNUSABLE, isOn } = await import('../lib/plugins.js');
 const { useChrome } = await import('../lib/chrome.js');
 const { askUser, chromeTools, forHelpers, loadTools, moreTools, reply, unattended, useTool } = await import('../lib/tools.js');
 if (!server.listening) await once(server, 'listening');
@@ -60,7 +60,7 @@ const ALWAYS = ['show_plan', 'find_tools'];
 
 test('every tool is in exactly one plugin', async () => {
   const there = Object.keys({ ...await loadTools(true), ...chromeTools(true), ask_user: askUser }).toSorted();
-  const listed = [...PLUGINS.flatMap((p) => p.tools), ...ALWAYS].toSorted();
+  const listed = [...PLUGINS.flatMap((p) => p.tools), ...ALWAYS].filter((name) => !UNUSABLE.includes(name)).toSorted();
   assert.deepEqual(there, listed, 'Put a new tool in one plugin in lib/plugins.js, and check what the plugin says about asking first.');
   assert.equal(new Set(PLUGINS.map((p) => p.id)).size, PLUGINS.length);
 });
@@ -69,9 +69,9 @@ test('what a plugin says about asking fits its tools', async () => {
   const tools = { ...await loadTools(true), ...chromeTools(true) };
   // When this changes, read what the plugin says in lib/plugins.js again. run_javascript depends on the version of Node.
   const those = (fits) => Object.keys(tools).filter((n) => n !== 'run_javascript' && fits(tools[n].free)).toSorted();
-  assert.deepEqual(those((free) => typeof free === 'function'), ['drag', 'edit_file', 'run_command', 'start_command', 'undo_change']);
+  assert.deepEqual(those((free) => typeof free === 'function'), ['drag', 'edit_file', 'run_command', 'start_command', 'undo_change'].filter((n) => !UNUSABLE.includes(n)));
   assert.deepEqual(those((free) => !free), ['delete_file', 'make_document', 'make_tool', 'move_file', 'save_skill', 'schedule_task', 'write_file']);
-  const asking = PLUGINS.filter((p) => p.tools.some((n) => tools[n].free !== true && n !== 'run_javascript'));
+  const asking = PLUGINS.filter((p) => p.id === 'screen' || p.tools.some((n) => tools[n].free !== true && n !== 'run_javascript'));
   assert.deepEqual(asking.map((p) => p.id), ['files', 'documents', 'commands', 'screen', 'skills', 'tasks', 'made']);
   for (const p of PLUGINS) assert.equal(/\bAsks (only )?before/.test(p.asks), asking.includes(p), p.id);
 });
@@ -139,7 +139,7 @@ test('the prompt of a chat names nothing that is off', async () => {
   await call(admin, 'POST', '/api/skills', { name: 'my-report', description: 'Writes it', text: 'Be brief.' });
   run('INSERT INTO memories (user_id, text) VALUES (1, ?)', 'Likes tea');
   await ask({ tools: true });
-  for (const word of [/make_tool/, /web_search/, /focus_window/, /my-report/, /Likes tea/]) assert.match(prompt(), word);
+  for (const word of [/make_tool/, /web_search/, ...(UNUSABLE.length ? [] : [/focus_window/]), /my-report/, /Likes tea/]) assert.match(prompt(), word);
   assert.doesNotMatch(prompt(), /chrome/);
   for (const id of ['made', 'web', 'screen', 'skills', 'memory']) await turn(id, false);
   await ask({ tools: true });

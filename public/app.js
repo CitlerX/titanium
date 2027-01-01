@@ -878,7 +878,7 @@ function setAnswering(t, abort) {
   drawState();
 }
 
-const ASKS = { write_file: 'Write this file?', make_document: 'Make this file?', delete_file: 'Move this to the recycle bin?', move_file: 'Move this?', run_command: 'Run this command?', make_tool: 'Make this new tool?', start_command: 'Start this command?', save_skill: 'Save this skill?', schedule_task: 'Let the model do this by itself at the set time?' };
+const ASKS = { write_file: 'Write this file?', make_document: 'Make this file?', delete_file: 'Delete this? It goes to the recycle bin, or the Trash on a Mac.', move_file: 'Move this?', run_command: 'Run this command?', make_tool: 'Make this new tool?', start_command: 'Start this command?', save_skill: 'Save this skill?', schedule_task: 'Let the model do this by itself at the set time?' };
 const DOING = { chrome_open: 'Opening', chrome_read: 'Reading', chrome_click: 'Clicking', chrome_type: 'Typing in', chrome_back: 'Going back',
   chrome_forward: 'Going forward', chrome_tabs: 'Changing tabs', chrome_scroll: 'Scrolling', chrome_hover: 'Pointing at', chrome_keys: 'Pressing keys', chrome_look: 'Looking', chrome_find: 'Finding words', chrome_wait: 'Waiting' };
 

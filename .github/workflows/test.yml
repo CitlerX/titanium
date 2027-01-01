@@ -1,0 +1,33 @@
+# Runs the tests on a Mac and on Windows, and tries Titanium.app, because most of the work on Titanium is done on Windows.
+name: Test
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm test
+      - name: Titanium.app starts the server, and Quit stops it
+        if: runner.os == 'macOS' && !cancelled()
+        shell: bash
+        run: |
+          bash mac/build.sh
+          codesign --verify --strict Titanium.app
+          open Titanium.app
+          curl -fs --retry 30 --retry-delay 1 --retry-all-errors http://localhost:3000/api/setup | grep firstRun
+          osascript -e 'tell application "Titanium" to quit'
+          for i in {1..20}; do curl -fs http://localhost:3000/api/setup >/dev/null || exit 0; sleep 1; done
+          echo 'The server still runs.'; exit 1
+      - name: What the Mac says about its graphics and memory
+        if: runner.os == 'macOS' && !cancelled()
+        run: node -e "import('./lib/hardware.js').then(async (h) => { console.log(await h.hardware()); process.exit(); })"
