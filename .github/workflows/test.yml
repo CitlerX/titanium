@@ -30,4 +30,4 @@ jobs:
           echo 'The server still runs.'; exit 1
       - name: What the Mac says about its graphics and memory
         if: runner.os == 'macOS' && !cancelled()
-        run: node -e "import('./lib/hardware.js').then(async (h) => { console.log(await h.hardware()); process.exit(); })"
+        run: ioreg -r -d 1 -w 0 -c IOAccelerator | head -c 4000; node -e "import('./lib/hardware.js').then(async (h) => { console.log(await h.hardware()); process.exit(); })"

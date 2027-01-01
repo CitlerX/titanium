@@ -155,8 +155,9 @@ test('a .cmd file gets its values as they are, and nothing in them runs', { skip
   writeFileSync(print, 'console.log(JSON.stringify(process.argv.slice(2)))');
   writeFileSync(join(folder, 'shim.cmd'), `@"${process.execPath}" "%~dp0print.js" %*\r\n`);
   const values = ['plain', '', 'a b', '%PATH%', '%TITANIUM_ARG0%', '& echo hacked', '" & echo hacked & "', 'x\\" | echo hacked', 'end\\', '^caret^ !bang! (x) <in >out', '{"a":"b c"}', 'https://a.test/?a=1&b=%20'];
+  const rest = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toUpperCase() !== 'PATH')); // Windows itself writes it Path
   for (const command of ['shim', join(folder, 'shim.cmd')]) {
-    const { file, args, env, verbatim } = commandLine(command, values, { ...process.env, PATH: folder });
+    const { file, args, env, verbatim } = commandLine(command, values, { ...rest, PATH: folder });
     assert.deepEqual(JSON.parse(execFileSync(file, args, { env, windowsVerbatimArguments: verbatim, encoding: 'utf8' })), values);
   }
   assert.throws(() => commandLine('shim', ['a\nb'], { PATH: folder }), /more than one line/);

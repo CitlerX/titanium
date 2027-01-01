@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { statfs } from 'node:fs/promises';
 import { Agent, createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -575,7 +575,7 @@ test('the model can find, search and move files, ask, plan and remember', async 
   const { get } = await import('../lib/db.js');
   const tools = await loadTools(true);
   const me = get('SELECT id FROM users LIMIT 1').id;
-  const folder = mkdtempSync(join(tmpdir(), 'titanium-find-'));
+  const folder = realpathSync.native(mkdtempSync(join(tmpdir(), 'titanium-find-'))); // tools give the real path, and this one can be a link or a short name
   const told = [];
   const use = async (name, args, answer = { answers: ['blue'] }) => (await useTool(tools, { name, args }, { userId: me, signal: new AbortController().signal, tell(part) {
     told.push(Object.keys(part)[0]);

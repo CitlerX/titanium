@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,7 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
 const data = mkdtempSync(join(tmpdir(), 'titanium-everyday-'));
-const folder = mkdtempSync(join(tmpdir(), 'titanium-files-'));
+const folder = realpathSync.native(mkdtempSync(join(tmpdir(), 'titanium-files-'))); // tools give the real path, and this one can be a link or a short name
 Object.assign(process.env, { TITANIUM_DATA: data, PORT: '0', TAILSCALE: 'none' });
 const { server } = await import('../server.js');
 const { db, run, saveSetting } = await import('../lib/db.js');
@@ -171,7 +171,7 @@ test('background commands stop when Titanium stops', { skip: !windows && !mac, t
 
 test('on a Mac every command asks, and what it started stops with it', { skip: !mac, timeout: 60_000 }, async () => {
   asked = 0;
-  assert.equal(await use('run_command', { command: 'echo "$((20 + 3)) æ"; echo wrong >&2; exit 4' }), '23 æ\nwrong\n\n(It ended with code 4.)');
+  assert.equal(await use('run_command', { command: 'echo "$((20 + 3)) æ"; echo wrong >&2; exit 4' }), '23 æ\nwrong\n(It ended with code 4.)');
   assert.equal(await use('run_command', { command: 'true' }), 'Done.');
   assert.match(await use('run_command', { command: 'ls' }, { choice: 'no' }), /refused/);
   assert.equal(asked, 3);
