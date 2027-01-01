@@ -102,10 +102,10 @@ test('a plugin that is off is gone everywhere, and a call to it gives a plain se
   await turn('files', false);
   assert.doesNotMatch((await useTool(await loadTools(true), { name: 'find_tools', args: { words: 'undo_change' } }, ctx)).text, /^undo_change:/);
   const read = { name: 'run_javascript', args: { code: 'return "read"', path: import.meta.dirname } };
-  assert.match((await useTool(await loadTools(true), read, ctx)).text, /“Files” is turned off/);
+  const yes = { ...ctx, tell: ({ ask }) => reply(ask.id, 1, 'yes') }; // Node 24 cannot close the network to it, so there it asks first
+  assert.match((await useTool(await loadTools(true), read, yes)).text, /“Files” is turned off/);
   await turn('files', true);
-  // Node 24 cannot close the network, so there it asks first.
-  assert.equal((await useTool(await loadTools(true), read, { ...ctx, tell: ({ ask }) => reply(ask.id, 1, 'yes') })).text.trim(), 'read');
+  assert.equal((await useTool(await loadTools(true), read, yes)).text.trim(), 'read');
 });
 
 test('locked JavaScript cannot end another program or open its debugger', async () => {
